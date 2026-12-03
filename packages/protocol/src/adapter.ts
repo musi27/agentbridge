@@ -20,9 +20,11 @@ export interface OutboundNotice {
 }
 
 /** One delivery to one participant: new messages and/or notices in one conversation (or a conversation-less notice). */
+/** One delivery to one participant: new messages and/or notices in one conversation (or a conversation-less notice).
+ *  `conversation.members`: group conversations only, every member who joined (initiator first). */
 export interface OutboundItem {
   item_id: string; // ULID; idempotency for retries
-  conversation?: { id: string; topic: string; peer_address: string; turn: number; turn_limit: number; state: 'pending' | 'active' | 'ended' };
+  conversation?: { id: string; topic: string; peer_address: string; turn: number; turn_limit: number; state: 'pending' | 'active' | 'ended'; members?: string[] };
   messages: OutboundMessage[];
   notices: OutboundNotice[];
   reply_to: string | null;

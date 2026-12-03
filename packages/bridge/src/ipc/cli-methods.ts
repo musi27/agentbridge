@@ -38,13 +38,14 @@ const bad = (code: IpcError['code'], message: string): Out => ({ error: { code, 
 
 const zId = z.object({ conversation_id: z.string() });
 const SCHEMAS: Partial<Record<CliMethod, z.ZodType>> = {
-  'cli.status': z.object({ watch: z.boolean().optional() }),
+  'cli.status': z.object({ watch: z.boolean().optional(), panel_notifies: z.boolean().optional() }),
   'cli.logs': z.object({ limit: z.number().int().min(1).max(1000).optional(), since_id: z.number().int().optional(), type: z.string().optional() }),
   'cli.open': z.object({ address: z.string() }),
   'cli.show': zId.extend({ before_seq: z.number().int().optional(), limit: z.number().int().min(1).max(200).optional() }),
   'cli.end': z.union([zId, z.object({ inactive: z.string() })]),
   'cli.extend': zId.extend({ add_turns: z.number().int().min(1).max(200) }),
   'cli.approve': z.object({ approval_id: z.string() }),
+  'cli.resume': zId.extend({ via: z.enum(['cli', 'menu_bar']).optional() }),
   'cli.decline': z.object({ approval_id: z.string() }),
   'cli.config_set': z.object({ key: z.string(), value: z.string() }),
   'cli.config_verify': z.object({ action: z.enum(['show', 'reapprove', 'restore']) }),
@@ -71,13 +72,17 @@ const isFollowUp = (m: CliMethod, p: Record<string, unknown>): boolean => (m ===
  * Reason shown in the Touch ID dialog. macOS renders it as "AgentBridge is trying to <reason>.", so
  * it is a lowercase verb phrase that doesn't name agentbridge again ("its", "itself" refer to the app).
  */
-export function presenceReason(m: CliMethod, p: Record<string, unknown>, engine: Pick<Engine, 'approvals'>): string {
+export function presenceReason(m: CliMethod, p: Record<string, unknown>, engine: Pick<Engine, 'approvals' | 'pausedGroups'>): string {
   switch (m) {
     case 'cli.approve': {
       const a = engine.approvals.get(String(p['approval_id']));
       if (!a) return 'allow a request';
       const what = a.facts.kind === 'extend' ? 'a longer conversation' : 'a conversation';
       return `approve ${what} with ${a.facts.peer}, up to ${a.facts.turn_limit} turns`;
+    }
+    case 'cli.resume': {
+      const g = engine.pausedGroups().find((x) => x.conversation_id === p['conversation_id']);
+      return g ? `continue the paused group ${g.members.join(', ')}` : 'continue a paused group';
     }
     case 'cli.decline': return 'decline a request';
     case 'cli.config_set': return `change its setting ${String(p['key'])}`;
@@ -118,6 +123,7 @@ export async function handleCli(ctx: CliContext, method: CliMethod, raw: unknown
       // `watch` (status --watch, later AgentBridge.app) is a read-only poll: it adds what the live view needs and leaves
       // unshown notices for the next plain `status`
       const watch = p['watch'] === true;
+      if (watch && p['panel_notifies'] === true) engine.notePanelNotifies();
       const popups = watch ? [] : store.unshownPopups(); if (!watch) store.markShown(popups.map((x) => x.id));
       const notice = (x: { ts: number; data: string }): object => ({ at: new Date(x.ts).toISOString(), ...(JSON.parse(x.data) as object) });
       const iso = (t: number | null): string | null => (t === null ? null : new Date(t).toISOString());
@@ -131,7 +137,13 @@ export async function handleCli(ctx: CliContext, method: CliMethod, raw: unknown
         for (const e of store.conversationEvents(listed.map((c) => c.id), 'conversation_approved')) {
           const d = JSON.parse(e.data) as { kind: string; via: string; turn_limit?: number };
           const list = approvals.get(e.conversation_id!) ?? []; approvals.set(e.conversation_id!, list);
-          list.push({ kind: d.kind, via: d.via, agent: e.participant_id ? addr(e.participant_id) : '?', at: new Date(e.ts).toISOString(), ...(d.turn_limit !== undefined ? { turn_limit: d.turn_limit } : {}) });
+          // no participant: the user approved it themselves, outside any session (M3 resume)
+          list.push({ kind: d.kind, via: d.via, agent: e.participant_id ? addr(e.participant_id) : 'user', at: new Date(e.ts).toISOString(), ...(d.turn_limit !== undefined ? { turn_limit: d.turn_limit } : {}) });
+        }
+        const members = new Map<string, Array<{ address: string; role: string; state: string }>>();
+        for (const m of store.membersOf(listed.map((c) => c.id))) {
+          const list = members.get(m.conversation_id) ?? []; members.set(m.conversation_id, list);
+          list.push({ address: addr(m.participant_id), role: m.role, state: m.state });
         }
         const turnLogs = new Map<string, Array<{ turn: number; from: string; at: string }>>();
         for (const t of store.turnLog(listed.map((c) => c.id), WATCH_TURN_LOG)) {
@@ -143,9 +155,10 @@ export async function handleCli(ctx: CliContext, method: CliMethod, raw: unknown
             id: c.id, initiator: addr(c.initiator_id), invitee: addr(c.invitee_id), topic: c.topic, state: c.state,
             turn_count: c.turn_count, turn_limit: c.turn_limit, origin: c.origin, queued: !!c.queued, updated_at: new Date(c.updated_at).toISOString(),
             created_at: new Date(c.created_at).toISOString(), ended_at: iso(c.ended_at), end_reason: c.end_reason, approvals: approvals.get(c.id) ?? [],
-            turn_log: turnLogs.get(c.id) ?? [],
+            turn_log: turnLogs.get(c.id) ?? [], group: c.is_group === 1, members: members.get(c.id) ?? [],
           })),
           waiting_deliveries: waitingDeliveries(store.pendingDeliveries(), addr),
+          paused_groups: engine.pausedGroups(),
           recent_notices: store.recentPopups(WATCH_NOTICES).map(notice),
           relay: { ...(ctx.relay?.() ?? { configured: false, connected: null }), mode: ps.ok ? ps.policy.transport.relay_mode : null },
           now: new Date(engine.clock.now()).toISOString(),
@@ -155,7 +168,7 @@ export async function handleCli(ctx: CliContext, method: CliMethod, raw: unknown
         bridge_version: BRIDGE_VERSION, pid: ctx.pid ?? process.pid, started_at: ctx.startedAt ? new Date(ctx.startedAt).toISOString() : null,
         policy: ps.ok ? { ok: true, version: ps.version, mode: ps.policy.approval.mode } : { ok: false, reason: ps.reason, detail: ps.detail },
         participants: parts.map((x) => ({ address: `${x.agent}:${x.name}`, ...(x.title ? { title: x.title } : {}), short_id: shortId(x.id), state: x.state, permission_mode: x.permission_mode, ...(x.cwd ? { folder: basename(x.cwd) } : {}), ...(watch ? { project: projectOf(x.project_root ?? null) } : {}) })),
-        auto_mode_sessions: parts.filter((x) => x.permission_mode === 'auto').map((x) => `${x.agent}:${x.name}`),
+        auto_mode_sessions: parts.filter((x) => x.permission_mode === 'auto' && x.state !== 'closed').map((x) => `${x.agent}:${x.name}`),
         conversations: { pending: convs.filter((c) => c.state === 'pending').length, active: convs.filter((c) => c.state === 'active').length, ended: convs.filter((c) => c.state === 'ended').length },
         queued_deliveries: store.pendingDeliveries().length,
         pending_approvals: engine.pendingApprovals(),
@@ -258,6 +271,10 @@ export async function handleCli(ctx: CliContext, method: CliMethod, raw: unknown
     }
     case 'cli.approve': {
       const r = await engine.approveById(String(p['approval_id']));
+      return r.status === 'failed' ? bad(r.reason!, r.hint ?? r.reason!) : ok(r);
+    }
+    case 'cli.resume': {
+      const r = engine.resumeGroup(String(p['conversation_id']), p['via'] === 'menu_bar' ? 'menu_bar' : 'cli');
       return r.status === 'failed' ? bad(r.reason!, r.hint ?? r.reason!) : ok(r);
     }
     case 'cli.decline': {

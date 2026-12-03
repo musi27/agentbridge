@@ -214,3 +214,19 @@ test('C1: packing never fails on size — 40 messages and 20 long notices keep t
   assert.ok(onlyNotices.json.length <= LIMITS.grokDeliveryChars);
   assert.equal(onlyNotices.payload.notices.at(-1)!.text.startsWith('59 '), true);
 });
+
+test('§12.4 packing, group conversations: the header lists the members; each message keeps its own from; two-agent headers have no members', () => {
+  const members = ['claude:api', 'codex:auth', 'grok:researcher'];
+  const g = packItem(item({
+    conversation: { id: '01JD0000000000000000000CNV', topic: 'new schema', peer_address: 'claude:api', turn: 4, turn_limit: 30, state: 'active', members },
+    messages: [
+      { message_id: '01JD0000000000000000000M11', seq: 3, turn: 3, from_address: 'codex:auth', body: 'I would split the table', created_at: '2026-11-22T12:00:00.000Z' },
+      { message_id: '01JD0000000000000000000M12', seq: 4, turn: 4, from_address: 'claude:api', body: 'grok, what do others do?', created_at: '2026-11-22T12:01:00.000Z' },
+    ],
+    reply_to: '01JD0000000000000000000M12',
+  }));
+  assert.deepEqual(g.payload.conversation.members, members);
+  assert.deepEqual(g.payload.messages.map((m) => m.from), ['codex:auth', 'claude:api']);
+  assert.equal(Object.keys(g.payload).at(-1), 'end');
+  assert.equal(packItem(item()).payload.conversation.members, undefined);
+});

@@ -6,6 +6,8 @@ import type { Clock, TimerHandle } from '../clock.ts';
 export interface StartContext {
   kind: 'start'; recipient_id: string; topic: string; first_message: string; turn_limit: number; continues: string | null;
   idempotency?: { epoch: number; key: string };
+  /** Group start (§7.4 E): every invited member, sorted by address (recipient_id is the first). */
+  member_ids?: string[];
 }
 export interface AcceptContext { kind: 'accept'; conversation_id: string }
 export interface ExtendContext { kind: 'extend'; conversation_id: string; new_limit: number }

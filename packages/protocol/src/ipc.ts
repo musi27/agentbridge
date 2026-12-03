@@ -4,6 +4,7 @@ import { z } from 'zod';
 import { HOST_AGENTS, zPermissionMode, zReason, zStatus } from './enums.ts';
 import { zAddress, zApprovalFacts, zBody, zTopic, zTurnLimit, zUlid, zConversationSummary } from './records.ts';
 import { NONCE_RE } from './ids.ts';
+import { LIMITS } from './limits.ts';
 
 export const IPC_PROTOCOL = 1;
 export const IPC_PROTOCOLS_SUPPORTED = [1] as const; // current + previous (§10 versioning)
@@ -63,7 +64,9 @@ const zReconnect = z.object({ participant_id: zUlid, session_secret: z.string(),
 const zIdem = { idempotency_key: z.string().max(128).optional() };
 export const toolParams = {
   'tool.bridge_list_agents': z.object({}),
-  'tool.bridge_start_conversation': z.object({ peer: zAddress, topic: zTopic, first_message: zBody, turn_limit: zTurnLimit.optional(), continues: zUlid.optional(), ...zIdem }),
+  // `peer` for two agents; `peers` for a group (§6.7). Exactly one of them.
+  'tool.bridge_start_conversation': z.object({ peer: zAddress.optional(), peers: z.array(zAddress).min(1).max(LIMITS.groupMaxAgents - 1).optional(), topic: zTopic, first_message: zBody, turn_limit: zTurnLimit.optional(), continues: zUlid.optional(), ...zIdem })
+    .refine((a) => (a.peer === undefined) !== (a.peers === undefined), { message: 'give either peer or peers', path: ['peer'] }),
   'tool.bridge_confirm': zApprovalFacts,
   'tool.bridge_cancel': z.object({ approval_id: zUlid }),
   'tool.bridge_decline': z.object({ conversation_id: zUlid }),
@@ -83,7 +86,7 @@ const zPostResult = z.object({ post_id: zUlid, ok: z.boolean(), error: z.string(
 export const CLI_METHODS = {
   'cli.status': { privileged: false }, 'cli.agents': { privileged: false }, 'cli.conversations': { privileged: false },
   'cli.doctor': { privileged: false }, 'cli.logs': { privileged: false }, 'cli.open': { privileged: false }, 'cli.config_get': { privileged: false },
-  'cli.show': { privileged: true }, 'cli.end': { privileged: true }, 'cli.extend': { privileged: true },
+  'cli.show': { privileged: true }, 'cli.end': { privileged: true }, 'cli.extend': { privileged: true }, 'cli.resume': { privileged: true },
   'cli.approve': { privileged: true }, 'cli.decline': { privileged: true }, 'cli.revoke': { privileged: true }, 'cli.remove': { privileged: true },
   'cli.add_grok': { privileged: true }, 'cli.config_set': { privileged: true }, 'cli.config_verify': { privileged: true },
   'cli.identity_rotate': { privileged: true }, 'cli.purge': { privileged: true }, 'cli.stop': { privileged: true },

@@ -30,6 +30,10 @@ struct Snapshot: Decodable {
     let conversation_id: String?
     // held_messages
     let agent: String?; let hold: String?; let count: Int?; let text: String?
+    // group_paused (bridge 0.4.0+): a Grok-started group the loop guard paused; only the user continues it (M3)
+    let initiator: String?; let members: [String]?; let paused_after: Int?; let held: Int?; let paused_at: String?
+    /// What the menu bar may do for this row ("resume", "end"); each runs a privileged CLI command (Touch ID).
+    let actions: [String]?
   }
   struct Project: Decodable { let key: String; let label: String }
   struct Agent: Decodable {
@@ -44,6 +48,9 @@ struct Snapshot: Decodable {
     struct TurnEntry: Decodable { let turn: Int?; let from: String?; let at: String? }
     let turns: Turns?; let queued: Bool?; let started_at: String?; let ended_at: String?; let last_activity_at: String?
     let approvals: [Approval]?; let turn_log: [TurnEntry]?
+    /// Group conversations (bridge 0.4.0+): everyone in it, with role and state (invited | joined | declined | left).
+    struct Member: Decodable { let address: String; let role: String?; let state: String? }
+    let group: Bool?; let members: [Member]?
   }
   let schema: Int?; let generated_at: String?
   let bridge: Bridge?; let warnings: [Warning]?; let needs_you: [Need]?
@@ -98,13 +105,72 @@ struct NeedRow: Encodable, Identifiable {
   let copyLabel: String     // accessibility label: "Copy address …" | "Copy command …"
   let copy: String          // what the copy button puts on the clipboard
   let expiresAt: String?
-  enum CodingKeys: String, CodingKey { case id, kind, verb, target, app, meta, context, detail, copyLabel = "copy_label", copy, expiresAt = "expires_at" }
+  /// Buttons on the row (none: copy only). Each one runs a privileged `agentbridge` command, which the bridge confirms
+  /// with Touch ID; the panel itself never changes anything.
+  var actions: [NeedAction] = []
+  /// The desktop notification for this row (a paused group only).
+  var notification: NeedNotification? = nil
+  enum CodingKeys: String, CodingKey { case id, kind, verb, target, app, meta, context, detail, copyLabel = "copy_label", copy, expiresAt = "expires_at", actions, notification }
+}
+
+/// Bridge-owned facts only (an agent's name and counts), never a topic or message text.
+struct NeedNotification: Encodable, Equatable { let title: String; let body: String }
+
+func pausedNotification(initiator: String, after k: Int, held h: Int) -> NeedNotification {
+  NeedNotification(title: "Continue \(bareName(initiator))'s group?",
+                   body: "Paused after \(k) message\(k == 1 ? "" : "s")" + (h > 0 ? ", \(h) held." : "."))
+}
+
+/// A grey line under "Needs you"; `detail` (who it is about) is its tooltip.
+struct PanelWarning: Encodable, Equatable, Hashable { let text: String; let detail: String? }
+
+func panelWarning(_ w: Snapshot.Warning) -> PanelWarning? {
+  guard let t = w.text else { return nil }
+  let who = (w.agents ?? []).map(displayName)
+  if w.code == "auto_mode", !who.isEmpty {
+    return PanelWarning(text: "\(who.count) session\(who.count == 1 ? "" : "s") may run shell commands without asking",
+                        detail: "\(t):\n\(who.joined(separator: "\n"))")
+  }
+  return PanelWarning(text: who.isEmpty ? t : "\(t): \(who.joined(separator: ", "))", detail: nil)
+}
+
+/// A button on a "Needs you" row: a verb from the status JSON and the id it acts on. The CLI arguments come from a fixed
+/// table here (`cliArguments`), never from the snapshot, so a snapshot can't make the panel run anything else.
+/// Later verbs (approving an invitation, item 39) add a table entry and a label.
+struct NeedAction: Encodable, Identifiable, Equatable {
+  let verb: String       // "resume" | "end"
+  let target: String     // the conversation id
+  let label: String      // "Continue…" | "End…"
+  let help: String       // tooltip
+  var id: String { "\(verb):\(target)" }
+  enum CodingKeys: String, CodingKey { case verb, target, label, help, args }
+  func encode(to e: Encoder) throws {
+    var c = e.container(keyedBy: CodingKeys.self)
+    try c.encode(verb, forKey: .verb); try c.encode(target, forKey: .target); try c.encode(label, forKey: .label); try c.encode(help, forKey: .help)
+    try c.encode(cliArguments(self), forKey: .args)
+  }
+}
+
+/// Ids the bridge issues are ULIDs (26 characters, Crockford base 32); a relay-allocated one has the same form.
+func isBridgeId(_ s: String) -> Bool {
+  s.count == 26 && s.unicodeScalars.allSatisfy { ("0"..."9").contains($0) || ("A"..."Z").contains($0) }
+}
+
+/// The `agentbridge` arguments for an action, or nil when the verb is unknown or the id is not a bridge id (so it can
+/// never be read as an option). Privileged subcommands come first, as the CLI requires (§11.4).
+func cliArguments(_ a: NeedAction) -> [String]? {
+  guard isBridgeId(a.target) else { return nil }
+  switch a.verb {
+  case "resume": return ["resume", a.target, "--menu-bar"]
+  case "end": return ["end", a.target]
+  default: return nil
+  }
 }
 
 let holdReasons: [String: String] = [
   "unknown_mode": "waiting for its first prompt", "closed": "the session is closed", "unreachable": "the session can't receive yet",
   "policy": "held by your policy", "serialized": "queued behind another delivery", "cap": "over the delivery cap",
-  "retry": "retrying delivery", "invite_wait": "waiting for the invitation to be accepted",
+  "retry": "retrying delivery", "invite_wait": "waiting for the invitation to be accepted", "loop_guard": "its group is paused",
 ]
 
 /// One conversation: topic first, then the agent pair in grey; a ✓ (a human approved) or "rule" (an allow rule did),
@@ -131,7 +197,11 @@ struct ConversationRow: Encodable, Identifiable {
   var age: String? = nil
   /// Turns taken in the last 10 minutes (from the turn log; 0 without one): how busy its line is drawn.
   var recentTurns = 0
-  enum CodingKeys: String, CodingKey { case id, topic, pair, live, pending, turns, mark, approvals, ended, from, to, lastActivityAt = "last_activity_at", sequence, waiting, age, recentTurns = "recent_turns" }
+  /// A group conversation (P3: drawn as a room node with a line to each member).
+  var group = false
+  /// Group: the members still in it (joined, or invited while pending), the initiator first. Two agents: [from, to].
+  var members: [String] = []
+  enum CodingKeys: String, CodingKey { case id, topic, pair, live, pending, turns, mark, approvals, ended, from, to, lastActivityAt = "last_activity_at", sequence, waiting, age, recentTurns = "recent_turns", group, members }
 }
 
 /// One row of the B3 sequence view. `side`: "from" (initiator's column) → arrow to the right, "to" → arrow to the left,
@@ -166,7 +236,7 @@ struct PanelModel: Encodable {
   /// Top bar, after the status dot: "0.2.9 · relay ok · policy v7"; `statusLong` is its tooltip.
   var statusShort: String
   var statusLong: String
-  var warnings: [String]
+  var warnings: [PanelWarning]
   /// The bridge is older than the CLI: no conversations or projects.
   var incomplete: Bool
 
@@ -266,6 +336,9 @@ func approvalText(_ a: Snapshot.Conversation.Approval) -> String {
   case "start": kind = "Started"
   case "accept": kind = "Accepted"
   case "extend": kind = a.turn_limit.map { "Extended to \($0) turns" } ?? "Extended"
+  case "resume":
+    // the user continued a paused Grok-started group (M3): no agent's prompt involved
+    return "Continued: you, " + (a.via == "menu_bar" ? "in the menu bar (Touch ID)" : "agentbridge resume (Touch ID)")
   default: kind = (a.kind ?? "approval").capitalized
   }
   let agent = displayName(a.agent ?? "?")
@@ -282,7 +355,7 @@ func approvalText(_ a: Snapshot.Conversation.Approval) -> String {
 
 /// "✓" when a human approved (prompt or CLI), "rule" when only an allow rule (or a bot) did, "" with no record.
 func approvalMark(_ approvals: [Snapshot.Conversation.Approval]) -> String {
-  if approvals.contains(where: { $0.via == "prompt" || $0.via == "cli" }) { return "✓" }
+  if approvals.contains(where: { $0.via == "prompt" || $0.via == "cli" || $0.via == "menu_bar" }) { return "✓" }
   if approvals.contains(where: { $0.via == "allow_rule" }) { return "rule" }
   return ""
 }
@@ -303,7 +376,9 @@ func buildModel(_ s: Snapshot, clock: Clock) -> PanelModel {
     m.statusLong = "agentbridge \(b?.cli_version ?? "?") · bridge not running"
     return m
   }
-  let needs = s.needs_you ?? []
+  let allNeeds = s.needs_you ?? []
+  // messages the loop guard holds wait on the group, not on the session they are for: the group_paused row covers them
+  let needs = allNeeds.filter { !($0.type == "held_messages" && $0.hold == "loop_guard") }
   let held = Set(needs.filter { $0.type == "held_messages" }.compactMap { $0.agent })
   // who is asked to approve (answer_in, else the invitee): an agent asked only for more turns is not "invited"
   let approvalsFor = { (extend: Bool) in Set(needs.filter { $0.type == "approval" && ($0.kind == "extend") == extend }.compactMap { $0.answer_in ?? $0.to }) }
@@ -337,6 +412,26 @@ func buildModel(_ s: Snapshot, clock: Clock) -> PanelModel {
         meta: clock.expiry(n.expires_at) ?? (n.kind == "accept" ? "waiting for the session" : ""), context: context, detail: detail,
         copyLabel: cli ? "Copy command agentbridge approve \(id)" : "Copy address \(target)",
         copy: cli ? "agentbridge approve \(id)" : target, expiresAt: n.expires_at))
+    } else if n.type == "group_paused", let cid = n.conversation_id {
+      let initiator = n.initiator ?? "?"
+      let others = (n.members ?? []).filter { $0 != initiator }.map(displayName)
+      let k = n.paused_after ?? 0, h = n.held ?? 0
+      let labels: [String: (String, String)] = [
+        "resume": ("Continue…", "Continue the group: its held messages go out and it may run \(k) more messages in a row. Asks for Touch ID."),
+        "end": ("End…", "End the group for everyone. Asks for Touch ID."),
+      ]
+      let actions = (n.actions ?? []).compactMap { v -> NeedAction? in
+        guard let (label, help) = labels[v] else { return nil }
+        let a = NeedAction(verb: v, target: cid, label: label, help: help)
+        return cliArguments(a) == nil ? nil : a
+      }
+      needRows.append(NeedRow(
+        id: "paused-\(cid)", kind: "group_paused", verb: "Group paused:", target: displayName(initiator), app: appOf(initiator),
+        meta: h > 0 ? "\(h) held" : "\(k) in a row",
+        context: (others.isEmpty ? "" : "with \(others.joined(separator: ", ")) · ") + "after \(k) in a row",
+        detail: "A group \(initiator) started paused after \(k) messages in a row. Only you can continue it, here on this Mac.",
+        copyLabel: "Copy command agentbridge resume \(cid)", copy: "agentbridge resume \(cid)", expiresAt: nil, actions: actions,
+        notification: pausedNotification(initiator: initiator, after: k, held: h)))
     } else if n.type == "held_messages" {
       let agent = n.agent ?? "?"; let c = n.count ?? 0
       needRows.append(NeedRow(
@@ -385,11 +480,16 @@ func buildModel(_ s: Snapshot, clock: Clock) -> PanelModel {
       lines = [pending ? (c.queued == true ? "Invitation waits for \(displayName(c.to)) to open" : "Invitation not accepted yet") : "No approval record (older conversation)"]
     }
     let endedText = isLive ? nil : [clock.hm(c.ended_at ?? c.last_activity_at), c.end_reason.map { endReasons[$0] ?? $0 }].compactMap { $0 }.joined(separator: " · ")
-    var row = ConversationRow(id: c.id, topic: c.topic ?? "", pair: "\(displayName(c.from)) ↔ \(displayName(c.to))", live: isLive, pending: pending,
+    let group = c.group == true
+    let inGroup = (c.members ?? []).filter { $0.state == "joined" || $0.state == "invited" || (!isLive && $0.state == "left") }.map { $0.address }
+    let pair = group ? inGroup.map(displayName).joined(separator: ", ") : "\(displayName(c.from)) ↔ \(displayName(c.to))"
+    var row = ConversationRow(id: c.id, topic: c.topic ?? "", pair: pair, live: isLive, pending: pending,
                               turns: turnsText(c.turns), mark: approvalMark(c.approvals ?? []), approvals: lines, ended: endedText,
                               from: c.from, to: c.to, lastActivityAt: c.last_activity_at, sequence: sequenceEvents(c, clock: clock))
     row.waiting = isLive && !pending && waitingConvs.contains(c.id)
     row.age = clock.ago(c.last_activity_at ?? c.started_at)
+    row.group = group
+    row.members = group ? inGroup : [c.from, c.to]
     row.recentTurns = (c.turn_log ?? []).filter { Clock.parse($0.at).map { clock.now.timeIntervalSince($0) <= 600 } ?? false }.count
     if isLive { live.append(row) } else { ended.append(row) }
   }
@@ -416,11 +516,7 @@ func buildModel(_ s: Snapshot, clock: Clock) -> PanelModel {
     status: "ok", message: nil, iconCount: needRows.count, needsYou: needRows, live: live, ended: ended,
     agentCount: open, closedAgents: (s.closed_agents ?? 0) + rows.filter { $0.1.state == .closed }.count,
     byProject: byProject, byApp: byApp, showSearch: rows.count > searchThreshold, statusShort: statusShort, statusLong: statusLong,
-    warnings: (s.warnings ?? []).compactMap { (w: Snapshot.Warning) -> String? in
-      guard let t = w.text else { return nil }
-      let who = (w.agents ?? []).map(displayName)
-      return who.isEmpty ? t : "\(t): \(who.joined(separator: ", "))"
-    },
+    warnings: (s.warnings ?? []).compactMap(panelWarning),
     incomplete: b?.complete == false)
 }
 

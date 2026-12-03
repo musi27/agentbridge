@@ -3,9 +3,12 @@ import { z } from 'zod';
 import { zMessageKind, zSeverity, zApprovalKind, zDirection, zConversationState, zEndReason, zOrigin } from './enums.ts';
 import { ULID_RE } from './ids.ts';
 import { LIMITS } from './limits.ts';
+import { APPROVAL_PEER_RE } from './address.ts';
 
 export const zUlid = z.string().regex(ULID_RE, 'expected ULID');
 export const zAddress = z.string().regex(/^(claude|grok|fake|codex):[A-Za-z0-9_-]{1,64}$/, 'expected <agent>:<name>');
+/** An approval's `peer`: one address, or a group's member list (see APPROVAL_PEER_SRC). */
+export const zApprovalPeer = z.string().max(400).regex(APPROVAL_PEER_RE, 'expected an address or a member list');
 export const zTopic = z.string().min(1).max(LIMITS.topicChars * 4); // raw input; sanitizeLabel caps to 120 code points
 export const zBody = z.string().refine((s) => Buffer.byteLength(s, 'utf8') <= LIMITS.bodyBytes, 'too_large');
 export const zTurnLimit = z.number().int().min(1).max(LIMITS.turnLimitMax);
@@ -17,7 +20,7 @@ export const zMessage = z.object({
   seq: z.number().int().nonnegative(),
   turn: z.number().int().positive().optional(), // kind=message only
   from: zUlid, // participant id
-  to: zUlid,
+  to: zUlid.optional(), // absent for group messages (they go to every member)
   kind: zMessageKind,
   body: z.string(),
   in_reply_to: zUlid.optional(),
@@ -31,7 +34,7 @@ export type Message = z.infer<typeof zMessage>;
 export const zApprovalFacts = z.object({
   approval_id: zUlid,
   kind: zApprovalKind,
-  peer: zAddress,
+  peer: zApprovalPeer,
   direction: zDirection,
   topic: z.string(),
   turn_limit: zTurnLimit,
@@ -53,6 +56,8 @@ export const zConversationSummary = z.object({
   turn_limit: zTurnLimit,
   origin: zOrigin,
   initiator: z.boolean(),
+  /** Group conversations: every member who joined (initiator first), including the viewer. */
+  members: z.array(zAddress).optional(),
   waiting_on: z.enum(['me', 'peer']).optional(),
   queued: z.boolean().optional(),
   created_at: z.string(),

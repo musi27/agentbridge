@@ -218,3 +218,55 @@ test('render the window off-screen: bubbles, list and a sequence, light and dark
     assert.ok(png.readUInt32BE(16) >= 900 && png.readUInt32BE(20) >= 560, 'at least the asked size (2x on Retina)');
   }
 });
+
+/** small() plus a live group conversation: claude:harbor started it with codex:ledgerly and grok:researcher. */
+function withGroup(): Record<string, unknown> {
+  const s = small();
+  const member = (address: string, role: string, state = 'joined') => ({ address, role, state });
+  (s['conversations'] as unknown[]).push({
+    id: '01JGROUP1', from: 'claude:harbor', to: 'codex:ledgerly', topic: 'new schema', state: 'active', end_reason: null, turns: { used: 6, limit: 30 }, origin: 'local', queued: false,
+    started_at: NOW, ended_at: null, last_activity_at: NOW, approvals: [], turn_log: [{ turn: 5, from: 'codex:ledgerly', at: NOW }, { turn: 6, from: 'grok:researcher', at: NOW }],
+    group: true, members: [member('claude:harbor', 'initiator'), member('codex:ledgerly', 'member'), member('grok:researcher', 'member'), member('claude:ledgerly', 'member', 'declined')],
+  });
+  return s;
+}
+
+test('P3: a group conversation is a room node between its members, with a line to each; the list draws it from the initiator', async (t) => {
+  if (skip) return t.skip(skip);
+  const g = await graph(withGroup());
+  sane(g);
+  const room = g.nodes.find((n) => n.kind === 'room')!;
+  assert.deepEqual([room.id, room.label, room.sub], ['room:01JGROUP1', '3 agents', '6/30']);
+  const ends = ['claude:harbor', 'codex:ledgerly', 'grok:researcher'].map((id) => g.nodes.find((n) => n.id === id)!);
+  assert.ok(Math.abs(room.x - ends.reduce((x, n) => x + n.x, 0) / 3) < 0.01 && Math.abs(room.y - ends.reduce((y, n) => y + n.y, 0) / 3) < 0.01, 'at the centre of its members');
+  const lines = g.edges.filter((e) => e.b === 'room:01JGROUP1');
+  assert.deepEqual(lines.map((e) => [e.a, e.direction, e.label, e.live]), [['claude:harbor', 'ab', '', 1], ['codex:ledgerly', 'ba', '', 1], ['grok:researcher', 'ba', '', 1]]);
+  assert.ok(lines.every((e) => e.conversations[0] === '01JGROUP1'));
+  assert.ok(!g.nodes.some((n) => n.id === 'claude:ledgerly'), 'a member who declined draws no line');
+  assert.equal(g.edges.find((e) => e.id === 'claude:harbor|grok:researcher')!.label, '1', 'the two-agent conversation keeps its own line');
+  // the dropdown row and the sequence view know it is a group
+  const c = (await convs(withGroup())).find((x) => x.id === '01JGROUP1') as unknown as { members: string[]; group: boolean; sequence: Array<{ side: string }> };
+  assert.equal(c.group, true); assert.deepEqual(c.members, ['claude:harbor', 'codex:ledgerly', 'grok:researcher']);
+  assert.ok(c.sequence.filter((e) => e.side === 'to').length >= 2, 'members other than the initiator take the second column');
+  // the arc list has no rooms: lines from the initiator to each member
+  const list = await graph(withGroup(), ['--layout', 'list']);
+  sane(list);
+  assert.ok(!list.nodes.some((n) => n.kind === 'room'));
+  // closed groups: the room joins the group chips
+  const closed = await graph(withGroup(), ['--expand', 'none']);
+  sane(closed);
+  assert.deepEqual(closed.edges.filter((e) => e.b === 'room:01JGROUP1').map((e) => e.a), [HARBOR, LEDGERLY, NONE]);
+});
+
+test('P3: render a group room off-screen (bubbles, list, dark)', async (t) => {
+  if (skip) return t.skip(skip);
+  const dir = mkdtempSync(join(tmpdir(), 'ab-graph-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  writeFileSync(join(dir, 'g.json'), JSON.stringify(withGroup()));
+  for (const [i, extra] of [[], ['--layout', 'list'], ['--select', 'conv:01JGROUP1', '--dark'], ['--expand', 'none']].entries()) {
+    const out = join(dir, `g${i}.png`);
+    const r = await run(helper, ['panel', '--render-png', out, '--snapshot-file', join(dir, 'g.json'), '--window', '--size', '900x560', ...extra], { timeoutMs: 20_000, env: { PATH: '/usr/bin:/bin', TZ: 'UTC' } });
+    assert.equal(r.code, 0, r.stderr);
+    assert.equal(readFileSync(out).subarray(1, 4).toString(), 'PNG');
+  }
+});

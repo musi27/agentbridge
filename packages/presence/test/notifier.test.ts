@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { existsSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { OsascriptNotifier, osascriptArgs, cleanNotificationText, NOTIFY_SCRIPT, NOTIFY_SCRIPT_SUBTITLE, LIMITS } from '../src/notifier.ts';
+import { AppNotifier, OsascriptNotifier, osascriptArgs, cleanNotificationText, NOTIFY_SCRIPT, NOTIFY_SCRIPT_SUBTITLE, LIMITS } from '../src/notifier.ts';
 import { run, type Runner } from '../src/exec.ts';
 
 const INJECTIONS = [
@@ -98,4 +98,23 @@ test('OsascriptNotifier runs /usr/bin/osascript and surfaces failures', async ()
   assert.deepEqual(seen[0], ['/usr/bin/osascript', '-e', NOTIFY_SCRIPT_SUBTITLE, '--', 'T', 'B', 'S']);
   const bad: Runner = async () => ({ code: 1, signal: null, stdout: '', stderr: 'execution error: -1743', timedOut: false });
   await assert.rejects(new OsascriptNotifier({ runner: bad }).notify({ title: 'T', body: 'B' }), /-1743/);
+});
+
+test('AppNotifier posts as AgentBridge; any answer but "posted" falls back, so an alert is never lost', async () => {
+  const n = { title: 'agentbridge: approval needed', body: 'B\nsecond line' };
+  const attempt = async (reply: Runner): Promise<{ sent: string[]; input: string }> => {
+    const sent: string[] = []; let input = '';
+    const runner: Runner = async (f, a, o) => { assert.deepEqual(a, ['notify']); input = o?.input ?? ''; return reply(f, a, o); };
+    await new AppNotifier({ async notify(x) { sent.push(x.title); } }, { helperPath: '/x/AgentBridge', runner }).notify(n);
+    return { sent, input };
+  };
+  const out = (stdout: string, over = {}): Runner => async () => ({ code: 0, signal: null, stdout, stderr: '', timedOut: false, ...over });
+  const ok = await attempt(out('{"ok":true}'));
+  assert.deepEqual(ok.sent, []);
+  assert.deepEqual(JSON.parse(ok.input), { title: n.title, body: 'B second line' });
+  for (const bad of [
+    out('{"ok":false,"error":"notifications_off","detail":"off"}'),
+    out('{"ok":false,"error":"unknown_subcommand","detail":"older helper"}', { code: 2 }),
+    out(''), out('{"ok":true}', { timedOut: true }), async () => { throw new Error('ENOENT'); },
+  ] as Runner[]) assert.deepEqual((await attempt(bad)).sent, [n.title]);
 });

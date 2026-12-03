@@ -9,7 +9,7 @@ export function toPackInput(item: OutboundItem): PackInput {
   const c = item.conversation;
   const conversation: DeliveryConversation = c
     // Grok-facing state is active|ended; a pending conversation (Grok-initiated, awaiting local approval) reads as active.
-    ? { id: c.id, topic: c.topic, peer: c.peer_address, turn: c.turn, turn_limit: c.turn_limit, state: c.state === 'ended' ? 'ended' : 'active' }
+    ? { id: c.id, topic: c.topic, peer: c.peer_address, ...(c.members ? { members: c.members } : {}), turn: c.turn, turn_limit: c.turn_limit, state: c.state === 'ended' ? 'ended' : 'active' }
     : NO_CONVERSATION;
   return {
     conversation,

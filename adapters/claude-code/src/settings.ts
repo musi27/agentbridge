@@ -139,7 +139,7 @@ export function inboundFix(e: EffectiveInbound): string {
 // ---------------------------------------------------------------------------------------------------------------
 // Deny rules (§11.4). Defence in depth only: user presence (§9.2) is the real barrier.
 
-const PRIVILEGED_SUBCOMMANDS = ['config', 'approve', 'decline', 'extend', 'revoke', 'remove', 'add', 'purge', 'identity', 'show', 'end', 'stop', 'uninstall'] as const;
+const PRIVILEGED_SUBCOMMANDS = ['config', 'approve', 'decline', 'extend', 'resume', 'revoke', 'remove', 'add', 'purge', 'identity', 'show', 'end', 'stop', 'uninstall'] as const;
 
 /**
  * The deny list `init` writes. "Writes and edits under ~/.agentbridge/**" is a single `Edit(...)` rule:

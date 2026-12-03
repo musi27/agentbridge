@@ -2,7 +2,7 @@
 
 `agentbridge status --json` prints one snapshot of everything the bridge knows that a panel needs: what waits on you, your agents grouped by project, the conversations between them, recent notices and the bridge's health. `agentbridge status --watch --json` prints the same snapshot as one JSON object per line, each time something changes. AgentBridge.app's menu-bar dropdown and graph window read this; scripts can too.
 
-Both commands are read-only: no Touch ID, nothing is changed, and notices are not marked as shown (plain `agentbridge status` still reports them once). They read the same bridge call as `agentbridge status --watch`, so the terminal panel and the JSON always agree.
+Both commands are read-only: no Touch ID, nothing is changed (the menu bar's buttons run separate privileged commands, see [actions](#actions)), and notices are not marked as shown (plain `agentbridge status` still reports them once). They read the same bridge call as `agentbridge status --watch`, so the terminal panel and the JSON always agree.
 
 ## What it never contains
 
@@ -39,7 +39,7 @@ A breaking change bumps `schema`. Check it and refuse (or degrade) on a version 
 
 Output is stable, so two snapshots of the same state are byte-identical and diffs are meaningful:
 
-- `needs_you`: approvals first, soonest `expires_at` first (no expiry last), then held messages by agent and reason;
+- `needs_you`: approvals first, soonest `expires_at` first (no expiry last), then paused groups by `paused_at`, then held messages by agent and reason;
 - `agents`: by `project.label`, then `project.key`, then `address`; agents without a project (Grok bots) last;
 - `conversations`: most recent `last_activity_at` first, then `id`;
 - `notices`: newest first;
@@ -83,7 +83,7 @@ Times are ISO 8601 UTC strings. A field documented as "or null" is always presen
 |---|---|
 | `version_mismatch` | The CLI and the bridge are different releases |
 | `policy_tampered` | The policy failed its integrity check; run `agentbridge config verify` |
-| `auto_mode` | Sessions in Claude Code auto mode (`agents` lists them): Claude Code may not ask before shell commands |
+| `auto_mode` | Open sessions (live or unreachable) in Claude Code auto mode (`agents` lists them): Claude Code may not ask before shell commands |
 | `relay_disconnected` | The relay should always be connected (`relay_mode: always`) and isn't |
 
 ### needs_you
@@ -102,7 +102,21 @@ An approval: `type: "approval"`.
 | `answer_in` | address | The agent whose own permission prompt shows this approval |
 | `answer_with` | `prompt` or `cli` | `prompt`: answer in that agent's prompt. `cli`: that session can't show prompts (`dontAsk` mode), so use `agentbridge approve <approval_id>` |
 
-Held messages: `type: "held_messages"`, `{agent, hold, count, text}`. `hold` says why they wait: `unknown_mode` (until someone types in the session), `closed`, `unreachable`, `policy`, `serialized`, `cap`, `retry`, `invite_wait`. `text` is the same sentence the terminal panel shows. Messages being delivered right now are not listed.
+A paused group (0.4.0+): `type: "group_paused"`. A group a Grok bot started that the loop guard paused (SPEC §6.7). No agent can continue it: only you, on this Mac.
+
+| Field | Type | Meaning |
+|---|---|---|
+| `conversation_id` | string | The group (for `agentbridge resume <id>` / `end <id>`) |
+| `initiator` | address | The Grok bot that started it |
+| `members` | array of addresses | Everyone who joined, the initiator first |
+| `paused_after` | number | Messages in a row before it paused (`limits.group_pause_after`) |
+| `held` | number | Messages sent since, held until you continue it (no text) |
+| `paused_at` | time or null | When the message that paused it was accepted |
+| `actions` | array | What the menu bar offers here: see [actions](#actions) |
+
+<a id="actions"></a>**Actions.** `actions` lists verbs the menu bar may run for a row: `resume` runs `agentbridge resume <conversation_id> --menu-bar`, `end` runs `agentbridge end <conversation_id>`. Each is a privileged command, so the bridge asks for Touch ID before anything changes, exactly as when you type it. A reader maps verbs to commands from its own fixed table and ignores verbs it doesn't know; the snapshot never carries a command line. Rows without `actions` are for reading and copying only. Later releases may add verbs to other rows (for example approving an invitation).
+
+Held messages: `type: "held_messages"`, `{agent, hold, count, text}`. `hold` says why they wait: `unknown_mode` (until someone types in the session), `closed`, `unreachable`, `policy`, `serialized`, `cap`, `retry`, `invite_wait`, `loop_guard` (its group is paused; the menu bar shows the `group_paused` row instead). `text` is the same sentence the terminal panel shows. Messages being delivered right now are not listed.
 
 ### agents
 
@@ -125,7 +139,7 @@ Held messages: `type: "held_messages"`, `{agent, hold, count, text}`. `hold` say
 | Field | Type | Meaning |
 |---|---|---|
 | `id` | string | Conversation id |
-| `from`, `to` | address | Initiator and invitee |
+| `from`, `to` | address | Initiator and invitee. In a group, `to` is one of its members: read `members` |
 | `topic` | string | Agent-written topic |
 | `state` | string | `pending` (invitation not accepted yet), `active`, `ended` |
 | `end_reason` | string or null | When ended: `ended_by_participant`, `turn_limit`, `declined`, `manual`, `approval_expired`, `invite_expired`, `participant_gone` |
@@ -136,8 +150,11 @@ Held messages: `type: "held_messages"`, `{agent, hold, count, text}`. `hold` say
 | `last_activity_at` | time | Last change (message, approval, end) |
 | `approvals` | array | Who let it happen, oldest first: `{kind, via, agent, at, turn_limit?}` |
 | `turn_log` | array | The last 50 turns, oldest first: `{turn, from, at}` (see below) |
+| `group` | boolean | A group conversation (up to 4 agents, every message to every member). `false` from bridges older than 0.4.0 |
+| `members` | array | Everyone in the conversation, the initiator first: `{address, role, state}` (see below). Two-agent conversations list both. Empty from bridges older than 0.4.0 |
+| `paused` | boolean | The loop guard paused this group (either kind). `false` from bridges older than 0.4.0 |
 
-**Approval provenance.** Each entry in `approvals` is one approval that took effect. `kind` is `start`, `accept` or `extend` (`turn_limit` is the new limit). `agent` is the agent the approval belonged to. `via` says how it was given:
+**Approval provenance.** Each entry in `approvals` is one approval that took effect. `kind` is `start`, `accept`, `extend` (`turn_limit` is the new limit) or `resume` (you continued a paused Grok-started group; `agent` is `user`). `agent` is the agent the approval belonged to. `via` says how it was given:
 
 | `via` | Meaning |
 |---|---|
@@ -145,10 +162,13 @@ Held messages: `type: "held_messages"`, `{agent, hold, count, text}`. `hold` say
 | `cli` | A human ran `agentbridge approve` (Touch ID) for `agent`'s approval |
 | `allow_rule` | No prompt: an auto allow rule in the policy matched (`agent` is the initiator) |
 | `bot` | A Grok bot invitee accepted by itself (`agent` is the bot) |
+| `menu_bar` | A human pressed Continue in the AgentBridge menu bar (Touch ID) |
 
 A Grok-started conversation has no `start` entry: the bot started it, and the human's approval is the `accept`. Conversations from before this version have an empty list.
 
 **Turn log.** One entry per turn: `turn` is its number (1 is the first message), `from` the address of the agent that took it, `at` when the bridge accepted it. It never contains message text: the bridge reads only the turn number, sender and time. Only the last 50 turns are listed, so `turn_log[0].turn` can be above 1 while `turns.used` counts all of them. AgentBridge.app's graph window draws it as a sequence of arrows. It is empty for a pending conversation, and a bridge older than the CLI sends none (readers then show `turns.used` alone).
+
+**Members.** `role` is `initiator` or `member`. `state` is `invited` (the invitation isn't answered yet), `joined`, `declined` (it never joined, so it gets nothing from the conversation) or `left` (it ended its part; the group goes on without it). A group starts once no member is `invited`, with those who joined; it ends when its initiator ends it or its last member leaves. AgentBridge.app draws a live group as a room node with a line to each member who is `joined` (or `invited`, while the group is pending). For a group's pending approval in `needs_you`, `from` or `to` is the approval's member list (for example `claude:api (+ grok:researcher)`), not a single address.
 
 ### notices
 

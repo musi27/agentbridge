@@ -676,7 +676,7 @@ struct GraphCanvas: View {
         samples[e.id] = (0...24).map { k in let t = Double(k) / 24, u = 1 - t; return (u * u * A.0 + 2 * u * t * c.0 + t * t * B.0, u * u * A.1 + 2 * u * t * c.1 + t * t * B.1) }
       }
     }
-    for e in graph.edges {
+    for e in graph.edges where !e.label.isEmpty {   // a room's lines carry no pill: the room node shows it
       guard let pt = labelPoint(e, idx, placed: placed, others: samples.filter { $0.key != e.id }.map { $0.value }) else { continue }
       out[e.id] = pt; placed.append((pt.x / s, pt.y / s))
     }
@@ -876,6 +876,11 @@ struct GraphCanvas: View {
   /// Zoomed out: every node is a small dot; groups keep their state ring and count, names only on groups of 3 or more.
   @ViewBuilder func dotView(_ n: GraphNode) -> some View {
     switch n.kind {
+    case "room":
+      roomShape(n, size: 12)
+        .position(x: n.x * s, y: n.y * s)
+        .onTapGesture { selection = .conversation(String(n.id.dropFirst(5)), from: nil) }
+        .help("Group: \(n.label) · \(n.sub)")
     case "group":
       let bar = n.bar ?? StateBar()
       StateDonut(bar: bar, size: 26)
@@ -902,9 +907,31 @@ struct GraphCanvas: View {
     }
   }
 
+  /// P3: a group conversation's room, a diamond (dashed while the group is still an invitation).
+  @ViewBuilder func roomShape(_ n: GraphNode, size: Double) -> some View {
+    let pending = n.sub == "invite"
+    Rectangle().fill(GraphPalette.chip)
+      .overlay(Rectangle().strokeBorder(pending ? Color.abNeed : GraphPalette.line, style: StrokeStyle(lineWidth: 1.6, dash: pending ? [3, 2] : [])))
+      .frame(width: size, height: size)
+      .rotationEffect(.degrees(45))
+  }
+
   @ViewBuilder func chipView(_ n: GraphNode) -> some View {
     let r = n.r * s
     switch n.kind {
+    case "room":
+      VStack(spacing: 3) {
+        roomShape(n, size: r * 1.3)
+          .overlay(Text("\(n.label.split(separator: " ").first ?? "")").font(.system(size: 10, weight: .semibold)).foregroundColor(GraphPalette.line))
+          .frame(width: r * 2, height: r * 2)
+        Text(n.sub).font(.system(size: 9.5)).foregroundColor(.secondary).lineLimit(1).fixedSize()
+          .padding(.horizontal, 3).background(RoundedRectangle(cornerRadius: 3).fill(GraphPalette.canvas.opacity(0.9)))
+      }
+      .contentShape(Rectangle())
+      .position(x: n.x * s, y: n.y * s + 7)
+      .onTapGesture { selection = .conversation(String(n.id.dropFirst(5)), from: nil) }
+      .help("Group conversation: \(n.label) · \(n.sub)\(n.tag.map { " · \u{201C}\($0)\u{201D}" } ?? "")")
+      .accessibilityLabel("Group conversation, \(n.label), \(n.sub)")
     case "group":
       DonutChip(node: n, selected: isSelected(n), urgent: ring(n), inside: graph.edges.first { $0.inside && $0.a == n.id }, tapInside: tapEdge)
         .frame(width: n.w, height: n.h)
@@ -1081,7 +1108,7 @@ struct GraphCanvas: View {
     return out
   }
 
-  func selectedLine(_ l: CardLine) -> Bool { if case .conversation(let id, _) = selection { return id == l.id }; return false }
+  func selectedLine(_ l: CardLine) -> Bool { if case .conversation(let id, _) = selection { return id == l.conversation }; return false }
 
   func lineColour(_ l: CardLine) -> Color { l.pending || l.waiting ? .abNeed : GraphPalette.line }
 
@@ -1147,7 +1174,7 @@ struct GraphCanvas: View {
       if hot { path.stroke(colour.opacity(Hover.halo), style: StrokeStyle(lineWidth: w + Hover.haloWidth, lineCap: .round)) }
       path.stroke(colour.opacity(faded ? Hover.fadedLine : hot ? 1 : 0.9), style: StrokeStyle(lineWidth: w, lineCap: .round, dash: l.pending || l.waiting ? [6, 4] : []))
         .contentShape(path.strokedPath(StrokeStyle(lineWidth: 12)))
-        .onTapGesture { selection = .conversation(l.id, from: nil) }
+        .onTapGesture { selection = .conversation(l.conversation, from: nil) }
       ArrowHead(tip: tip, dir: dir, size: 7 + w * 0.6).fill(colour.opacity(faded ? Hover.fadedLine : 1))
     }
   }
@@ -1165,12 +1192,14 @@ struct GraphCanvas: View {
         .opacity(faded ? Hover.fadedPill : 1)
         .fixedSize()
         .position(mid)
-        .onTapGesture { selection = .conversation(l.id, from: nil) }
+        .onTapGesture { selection = .conversation(l.conversation, from: nil) }
     }
   }
 
   @ViewBuilder func cardNodeView(_ n: GraphNode, _ stacks: [String: CardStack], ends: Set<String> = []) -> some View {
     switch n.kind {
+    case "room":
+      EmptyView()   // cards draw a group as lines from its initiator to each member
     case "group":
       if let st = stacks[n.id] { groupStack(st, ends: ends) } else { chipView(n) }
     case "agent":
@@ -1526,10 +1555,16 @@ struct SidePane: View {
   @ViewBuilder func conversationPane(_ id: String, from: String?) -> some View {
     if let c = conv(id) {
       if let from, graph.edges.contains(where: { $0.id == from }) { back("All on this line", to: .edge(from)) } else { back("Overview", to: .none) }
-      HStack(spacing: 5) {
-        AppIconView(app: appOf(c.from), size: 16); title(bareName(c.from))
-        Text("↔").font(.system(size: 13.5, weight: .semibold))
-        AppIconView(app: appOf(c.to), size: 16); title(bareName(c.to))
+      if c.group {
+        HStack(spacing: 5) {
+          ForEach(c.members, id: \.self) { m in AppIconView(app: appOf(m), size: 16); title(bareName(m)) }
+        }
+      } else {
+        HStack(spacing: 5) {
+          AppIconView(app: appOf(c.from), size: 16); title(bareName(c.from))
+          Text("↔").font(.system(size: 13.5, weight: .semibold))
+          AppIconView(app: appOf(c.to), size: 16); title(bareName(c.to))
+        }
       }
       meta([c.topic.isEmpty ? "(no topic)" : c.topic, c.turns + " turns", c.live ? (c.pending ? "pending" : "live") : (c.ended ?? "ended")].joined(separator: " · "))
       SequenceView(row: c).padding(.top, 4)
@@ -1561,7 +1596,7 @@ struct SidePane: View {
       if a.state == .needsYou {
         Text("Waiting on you: answer in this agent's own prompt.").font(.system(size: 11.5)).foregroundColor(.abNeed).fixedSize(horizontal: false, vertical: true)
       }
-      let cs = all.filter { $0.from == a.address || $0.to == a.address }
+      let cs = all.filter { $0.from == a.address || $0.to == a.address || $0.members.contains(a.address) }
       if !cs.isEmpty { Text("CONVERSATIONS").font(.system(size: 10.5, weight: .semibold)).foregroundColor(.secondary).padding(.top, 4) }
       ForEach(cs) { c in pick(c, from: nil) }
       if cs.isEmpty { meta("No conversations today.") }
@@ -1597,8 +1632,14 @@ struct SequenceView: View {
       HStack {
         HStack(spacing: 4) { AppIconView(app: appOf(row.from), size: 14); Text(bareName(row.from)).lineLimit(1).truncationMode(.middle) }
           .frame(maxWidth: .infinity)
-        HStack(spacing: 4) { AppIconView(app: appOf(row.to), size: 14); Text(bareName(row.to)).lineLimit(1).truncationMode(.middle) }
-          .frame(maxWidth: .infinity)
+        // a group: the initiator's column, then everyone else's
+        if row.group {
+          Text(row.members.dropFirst().map { bareName($0) }.joined(separator: ", ")).lineLimit(1).truncationMode(.middle)
+            .frame(maxWidth: .infinity)
+        } else {
+          HStack(spacing: 4) { AppIconView(app: appOf(row.to), size: 14); Text(bareName(row.to)).lineLimit(1).truncationMode(.middle) }
+            .frame(maxWidth: .infinity)
+        }
       }
       .font(.system(size: 10.5, weight: .semibold))
       .padding(.leading, 36).padding(.bottom, 4)
@@ -1684,7 +1725,7 @@ final class GraphWindowController: NSObject, NSWindowDelegate {
       }
       w.titlebarAppearsTransparent = true            // the title bar shows the window colour below,
       w.backgroundColor = GraphPalette.chromeNS       // the palette's cool grey instead of the warm system one
-      w.contentViewController = NSHostingController(rootView: GraphWindowView(store: store, ui: ui, inTitleBar: true))
+      w.contentViewController = NSHostingController(rootView: GraphWindowView(store: store, ui: ui, inTitleBar: true).environment(\.needActions, store.actions))
       w.setContentSize(NSSize(width: 1180, height: 640))
       w.center()
       w.setFrameAutosaveName("AgentBridgeGraphWindow")

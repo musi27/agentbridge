@@ -7,7 +7,7 @@ macOS platform layer for the bridge. It implements the interfaces in
 |---|---|---|
 | `PresenceChecker` | `MacPresenceChecker` — LocalAuthentication `.deviceOwnerAuthentication` (Touch ID, falling back to the password) | §9.2 |
 | `SecretStore` | `MacKeychainStore` (login keychain, one item for all secrets), `InMemorySecretStore` (tests) | §15.5 |
-| `Notifier` | `OsascriptNotifier` — `osascript display notification` (also from the launchd agent) | §9.1 |
+| `Notifier` | `AppNotifier` — posts as AgentBridge (`AgentBridge notify`); falls back to `OsascriptNotifier` (also from the launchd agent) | §9.1 |
 | `ServiceManager` | `LaunchdServiceManager` — `~/Library/LaunchAgents/live.musi.agentbridge.plist` | §14.1 |
 | (agent panel) | `PanelAgent` — `~/Library/LaunchAgents/live.musi.agentbridge.panel.plist`, runs `AgentBridge panel` at login | — |
 
@@ -19,7 +19,7 @@ macOS platform layer for the bridge. It implements the interfaces in
   that the helper exists and answers `version` with protocol 1. If not, they throw
   `HelperMissingError`: "AgentBridge helper missing at … ; run the build: npm run build:helper -w
   @agentbridge/presence". `doctor` can show this message as is.
-- `createNotifier({ launchd?: 'show' | 'defer' })` returns the osascript notifier. It **posts in
+- `createNotifier({ launchd?: 'show' | 'defer' })` returns the notifier: AgentBridge's own notification, else osascript. It **posts in
   every context, including the launchd agent** (default `'show'`; the re-probe below showed the
   banners). It rejects only when osascript fails (non-zero exit or timeout), and the bridge then
   keeps the popup unshown for the next CLI call (§9.1). Exit 0 does not prove a banner was seen, so
@@ -98,7 +98,12 @@ scroll or drag the empty canvas, ⌘+ ⌘− ⌘0, controls bottom right): below
 who started them, turns, age and "waiting on you", from 150% groups open into agent cards with lines card to card.
 Drag a group chip to move it; its spot is saved per grouping (`agentPanel.chipPositions`), and View → Reset Layout
 (or ↺ by the zoom controls) puts the chips back.
-Read-only, like the dropdown; the app shows in the Dock and ⌘-Tab only while the window is open.
+Read-only, like the dropdown, except for the "Needs you" buttons (Continue / End on a paused Grok-started group): each
+runs a privileged `agentbridge` command (`ActionRunner`), so the bridge asks for Touch ID; arguments come from a fixed
+table (`cliArguments`), never from the snapshot. The live panel also posts its own notification when such a group
+pauses (`PausedGroupNotifier`, UNUserNotificationCenter; the same two buttons, and clicking it opens the dropdown) and tells the CLI so with
+`AGENTBRIDGE_PANEL_NOTIFIES=1`, so the bridge skips its osascript banner. The app shows in the Dock and ⌘-Tab only
+while the window is open.
 
 ```
 AgentBridge panel [--home <dir>] -- <node> [node args…] <cli entry>   # the menu-bar app (what PanelAgent's plist runs)

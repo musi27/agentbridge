@@ -21,15 +21,32 @@ export interface ConversationRow {
   turn_count: number; turn_limit: number; effective_mode: ApprovalMode; origin: Origin; continues: string | null;
   first_message_id: string | null; invite_issued_at: number | null; waiting_on: string | null; waiting_since: number | null;
   waiting_notified: number; grok_hint_sent: number; queued: number; created_at: number; updated_at: number; ended_at: number | null;
+  /** 1 = a group conversation (§6.7): members in conversation_members, messages with to_id NULL go to every member. */
+  is_group?: number;
+  /**
+   * M3 (§6.7): the conversation's last message seq when the user last continued this paused Grok-started group.
+   * Messages up to it are released, and the loop guard counts from it. NULL until the user first continues it.
+   */
+  resumed_seq?: number | null;
+}
+export type MemberRole = 'initiator' | 'member';
+/** invited → joined | declined; joined → left. A two-agent conversation keeps its two rows in step too. */
+export type MemberState = 'invited' | 'joined' | 'declined' | 'left';
+export interface MemberRow {
+  conversation_id: string; participant_id: string; role: MemberRole; state: MemberState;
+  /** How this member's approval took effect: prompt | cli | allow_rule | bot (null before it does). */
+  approved_via: string | null; joined_at: number | null; left_at: number | null;
 }
 export type MessageStatus = DeliveryState;
 export interface MessageRow {
-  id: string; conversation_id: string; seq: number; turn: number | null; from_id: string; to_id: string; kind: MessageKind;
+  id: string; conversation_id: string; seq: number; turn: number | null; from_id: string;
+  /** null: a group message, delivered to every member who joined. */
+  to_id: string | null; kind: MessageKind;
   body: string; in_reply_to: string | null; reply_expected: number; notice_code: string | null; notice_severity: Severity | null;
   status: MessageStatus; reason: Reason | null; replied_by: string | null; created_at: number;
 }
 /** Why a pending delivery is waiting (null = ready to try). */
-export type Hold = 'policy' | 'closed' | 'unknown_mode' | 'unreachable' | 'serialized' | 'cap' | 'retry' | 'invite_wait' | null;
+export type Hold = 'policy' | 'closed' | 'unknown_mode' | 'unreachable' | 'serialized' | 'cap' | 'retry' | 'invite_wait' | 'loop_guard' | null;
 export interface DeliveryRow {
   id: string; participant_id: string; conversation_id: string | null; item: string; message_ids: string; state: DeliveryState;
   hold: Hold; reason: Reason | null; hint: string | null; attempts: number; run_uuid: string | null;
@@ -105,14 +122,16 @@ export class Store {
   // ---------- conversations ----------
   insertConversation(c: ConversationRow): void {
     this.db.run(`INSERT INTO conversations (id, initiator_id, invitee_id, topic, state, end_reason, turn_count, turn_limit, effective_mode, origin, continues,
-      first_message_id, invite_issued_at, waiting_on, waiting_since, waiting_notified, grok_hint_sent, queued, created_at, updated_at, ended_at)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      first_message_id, invite_issued_at, waiting_on, waiting_since, waiting_notified, grok_hint_sent, queued, created_at, updated_at, ended_at, is_group)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     c.id, c.initiator_id, c.invitee_id, c.topic, c.state, c.end_reason, c.turn_count, c.turn_limit, c.effective_mode, c.origin, c.continues,
-    c.first_message_id, c.invite_issued_at, c.waiting_on, c.waiting_since, c.waiting_notified, c.grok_hint_sent, c.queued, c.created_at, c.updated_at, c.ended_at);
+    c.first_message_id, c.invite_issued_at, c.waiting_on, c.waiting_since, c.waiting_notified, c.grok_hint_sent, c.queued, c.created_at, c.updated_at, c.ended_at, c.is_group ?? 0);
   }
   conversation(id: string): ConversationRow | undefined { return this.db.get<ConversationRow>('SELECT * FROM conversations WHERE id = ?', id); }
+  /** A participant's conversations: two-agent ones as initiator or invitee, and every group it is (or was) a member of. */
   conversationsOf(participantId: string): ConversationRow[] {
-    return this.db.all<ConversationRow>('SELECT * FROM conversations WHERE initiator_id = ? OR invitee_id = ? ORDER BY created_at, id', participantId, participantId);
+    return this.db.all<ConversationRow>(`SELECT * FROM conversations WHERE initiator_id = ? OR invitee_id = ?
+      OR id IN (SELECT conversation_id FROM conversation_members WHERE participant_id = ?) ORDER BY created_at, id`, participantId, participantId, participantId);
   }
   conversations(state?: ConversationState): ConversationRow[] {
     return state ? this.db.all<ConversationRow>('SELECT * FROM conversations WHERE state = ? ORDER BY created_at, id', state)
@@ -124,7 +143,31 @@ export class Store {
   }
   countPendingInvites(by: { initiator?: string; invitee?: string }): number {
     if (by.initiator) return this.db.get<{ n: number }>("SELECT count(*) AS n FROM conversations WHERE state = 'pending' AND initiator_id = ?", by.initiator)!.n;
-    return this.db.get<{ n: number }>("SELECT count(*) AS n FROM conversations WHERE state = 'pending' AND invitee_id = ?", by.invitee!)!.n;
+    // a group invites several members: each counts once for its own target (§8.3)
+    return this.db.get<{ n: number }>(`SELECT count(*) AS n FROM conversations c WHERE c.state = 'pending' AND (c.invitee_id = ?
+      OR EXISTS (SELECT 1 FROM conversation_members m WHERE m.conversation_id = c.id AND m.participant_id = ? AND m.role = 'member' AND m.state = 'invited'))`, by.invitee!, by.invitee!)!.n;
+  }
+
+  // ---------- conversation members (§6.7) ----------
+  insertMember(m: MemberRow): void {
+    this.db.run(`INSERT INTO conversation_members (conversation_id, participant_id, role, state, approved_via, joined_at, left_at) VALUES (?, ?, ?, ?, ?, ?, ?)
+      ON CONFLICT(conversation_id, participant_id) DO NOTHING`, m.conversation_id, m.participant_id, m.role, m.state, m.approved_via, m.joined_at, m.left_at);
+  }
+  /** Members in the order they were added (the initiator first). */
+  members(conversationId: string): MemberRow[] {
+    return this.db.all<MemberRow>('SELECT * FROM conversation_members WHERE conversation_id = ? ORDER BY rowid', conversationId);
+  }
+  member(conversationId: string, participantId: string): MemberRow | undefined {
+    return this.db.get<MemberRow>('SELECT * FROM conversation_members WHERE conversation_id = ? AND participant_id = ?', conversationId, participantId);
+  }
+  /** Members of many conversations at once (status). */
+  membersOf(conversationIds: readonly string[]): MemberRow[] {
+    if (!conversationIds.length) return [];
+    return this.db.all<MemberRow>(`SELECT * FROM conversation_members WHERE conversation_id IN (${conversationIds.map(() => '?').join(', ')}) ORDER BY conversation_id, rowid`, ...conversationIds);
+  }
+  updateMember(conversationId: string, participantId: string, patch: Partial<Omit<MemberRow, 'conversation_id' | 'participant_id'>>): void {
+    const { sql, vals } = setClause(patch); if (!sql) return;
+    this.db.run(`UPDATE conversation_members SET ${sql} WHERE conversation_id = ? AND participant_id = ?`, ...vals, conversationId, participantId);
   }
 
   // ---------- messages ----------

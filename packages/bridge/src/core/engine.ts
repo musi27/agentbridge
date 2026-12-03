@@ -4,14 +4,14 @@ import { createHash, randomBytes } from 'node:crypto';
 import { existsSync, statSync } from 'node:fs';
 import { basename } from 'node:path';
 import {
-  LIMITS, NONCE_RE, escapeNonce, renderStandingInstruction, toolParams, sanitizeBody, sanitizeLabel, slugifyName, ulid, shortId, AUTO_MODE_WARNING, zConversationSummary, zUlid,
+  LIMITS, NONCE_RE, escapeNonce, renderStandingInstruction, toolParams, sanitizeBody, sanitizeLabel, slugifyName, ulid, shortId, AUTO_MODE_WARNING, zConversationSummary, zUlid, groupPeerLabel,
   type Adapter, type AgentType, type ApprovalFacts, type ConversationSummary, type EndReason, type Notifier, type OutboundItem,
   type OutboundMessage, type OutboundNotice, type ParticipantLink, type ParticipantRef, type PermissionMode, type PresenceChecker,
   type Reason, type ToolMethod, type ToolResult, type Origin,
 } from '@agentbridge/protocol';
 import { z } from 'zod';
 import type { Clock, TimerHandle } from '../clock.ts';
-import type { ConversationRow, DeliveryRow, Inbound, MessageRow, ParticipantRow, Store } from '../db/store.ts';
+import type { ConversationRow, DeliveryRow, Inbound, MemberRow, MessageRow, ParticipantRow, Store } from '../db/store.ts';
 import { decide, type AllowDecision } from '../policy/allowlist.ts';
 import { DEFAULT_POLICY, isSelfHostedRelay, rulesOf, type Policy } from '../policy/policy.ts';
 import type { PolicyStore } from '../policy/integrity.ts';
@@ -32,6 +32,10 @@ const LOCAL_AGENTS: ReadonlySet<AgentType> = new Set(['claude', 'codex', 'fake']
 const isHost = (a: AgentType): boolean => a === 'claude' || a === 'codex';
 const isLocal = (p: ParticipantRow): boolean => LOCAL_AGENTS.has(p.agent);
 const address = (p: ParticipantRow): string => `${p.agent}:${p.name}`;
+/** A group conversation (§6.7): members in conversation_members; its messages (to_id NULL) go to every member who joined. */
+const isGroup = (c: ConversationRow): boolean => c.is_group === 1;
+const byAddress = (x: ParticipantRow, y: ParticipantRow): number => (address(x) < address(y) ? -1 : address(x) > address(y) ? 1 : 0);
+const FINAL_FAILED: ReadonlySet<string> = new Set(['failed', 'expired']);
 /** A participant's folder and its project (git repository root), set together so the root is computed once. */
 const cwdPatch = (cwd: string): { cwd: string; project_root: string } => ({ cwd, project_root: projectRoot(cwd) });
 /**
@@ -39,7 +43,7 @@ const cwdPatch = (cwd: string): { cwd: string; project_root: string } => ({ cwd,
  * permission prompt; `cli` = `agentbridge approve` (Touch ID); `allow_rule` = an auto allow rule matched (no human
  * prompt); `bot` = a Grok bot invitee accepts by itself.
  */
-export type ApprovalVia = 'prompt' | 'cli' | 'allow_rule' | 'bot';
+export type ApprovalVia = 'prompt' | 'cli' | 'allow_rule' | 'bot' | 'menu_bar';
 
 export interface Caller { participant_id: string; epoch: number }
 export interface CallOptions { conversation_id?: string; resultBytes?: number }
@@ -98,7 +102,7 @@ const IDEMPOTENT: ReadonlySet<string> = new Set(['tool.bridge_start_conversation
  * relay_disconnected is reserved for the relay (M2).
  */
 export const MUST_ACT_POPUPS: ReadonlySet<string> = new Set([
-  'approval_needed', 'approval_expired', 'queue_expired', 'grok_delivery_failed', 'policy_tampered', 'relay_disconnected', 'unreachable',
+  'group_paused', 'approval_needed', 'approval_expired', 'queue_expired', 'grok_delivery_failed', 'policy_tampered', 'relay_disconnected', 'unreachable',
   'relay_cap_reached', 'relay_expired',
 ]);
 
@@ -128,7 +132,10 @@ export class Engine {
   private readonly idemInFlight = new Map<string, Promise<ToolResult>>();
   private readonly dedup = new Map<string, { at: number; peerSeq: number; result: ToolResult }>();
   private readonly confirmed = new Map<string, { at: number; caller: string; facts: ApprovalFacts; result: ToolResult }>();
+  /** Grok bots awaiting a reply (§6.5), keyed `<conversation id>|<bot participant id>` (a group may hold several bots). */
   private readonly grokAwaiting = new Map<string, { since: number; timer: TimerHandle }>();
+  /** Groups: the 25-min hint and the no-reply notice per Grok member (`conv|bot`), from hand-off until that bot posts. */
+  private readonly groupWaitTimers = new Map<string, TimerHandle[]>();
   private readonly rideAlong = new Map<string, OutboundNotice[]>();
   private readonly convTimers = new Map<string, TimerHandle[]>();
   private readonly syncWaits = new Set<string>();
@@ -192,6 +199,8 @@ export class Engine {
     this.clock.clearTimeout(this.sweepTimer); this.sweepTimer = null;
     for (const ts of this.convTimers.values()) for (const t of ts) this.clock.clearTimeout(t);
     this.convTimers.clear();
+    for (const ts of this.groupWaitTimers.values()) for (const t of ts) this.clock.clearTimeout(t);
+    this.groupWaitTimers.clear();
     for (const g of this.grokAwaiting.values()) this.clock.clearTimeout(g.timer);
     this.grokAwaiting.clear();
     for (const t of this.unknownModeTimers.values()) this.clock.clearTimeout(t);
@@ -210,7 +219,12 @@ export class Engine {
     this.pipeline.sweep();
     const pol = this.policyOrDefault();
     for (const c of this.store.conversations('pending')) {
-      if (c.invite_issued_at === null && c.created_at + pol.queue.expiry_ms <= now) this.endConversation(c, 'invite_expired', null);
+      if (!isGroup(c) && c.invite_issued_at === null && c.created_at + pol.queue.expiry_ms <= now) this.endConversation(c, 'invite_expired', null);
+      else if (isGroup(c) && c.created_at + pol.queue.expiry_ms <= now) {
+        // a group member whose session never opened to see its invitation: it does not join (AP4). The group starts
+        // with whoever joined, and ends only when nobody did (startGroupIfReady), even if no invitation was ever issued.
+        for (const m of this.store.members(c.id)) if (m.role === 'member' && m.state === 'invited' && !this.groupInviteApproval(c.id, m.participant_id)) this.memberDeclined(c, m.participant_id, 'expired');
+      }
     }
     this.checkGone();
     this.store.purgeIdem(now - LIMITS.idempotencyTtlMs);
@@ -485,7 +499,11 @@ export class Engine {
 
   private afterLive(participantId: string): void {
     if (!this.started) return;
-    for (const c of this.store.conversationsOf(participantId)) if (c.state === 'pending' && c.invitee_id === participantId && c.invite_issued_at === null) this.tryIssueInvite(c);
+    for (const c of this.store.conversationsOf(participantId)) {
+      if (c.state !== 'pending') continue;
+      if (isGroup(c)) { const p = this.store.participant(participantId); if (p) this.tryIssueGroupInvite(c, p); }
+      else if (c.invitee_id === participantId && c.invite_issued_at === null) this.tryIssueInvite(c);
+    }
     void this.pipeline.kick(participantId);
   }
 
@@ -494,7 +512,7 @@ export class Engine {
       if (!isHost(p.agent) || p.state !== 'closed' || !p.transcript_path || this.transcriptExists(p.transcript_path)) continue;
       this.store.updateParticipant(p.id, { state: 'gone', updated_at: this.clock.now() });
       this.event('info', 'participant_gone', {}, p.id);
-      for (const c of this.store.conversationsOf(p.id)) if (c.state !== 'ended') this.endConversation(c, 'participant_gone', null);
+      for (const c of this.store.conversationsOf(p.id)) if (c.state !== 'ended') this.participantGoneFrom(c, p.id);
       for (const d of this.store.pendingDeliveries(p.id)) this.pipeline.settle(d, { state: 'failed', reason: 'recipient_gone' });
     }
   }
@@ -609,10 +627,17 @@ export class Engine {
     const pair = this.store.db.get<{ t: number | null }>(
       `SELECT max(ended_at) AS t FROM conversations WHERE ((initiator_id = ? AND invitee_id = ?) OR (initiator_id = ? AND invitee_id = ?)) AND end_reason IN (${COOLDOWN_END_REASONS.map(() => '?').join(',')}) AND (invite_issued_at IS NOT NULL OR end_reason = 'invite_expired')`, // only invites a human saw (or that expired) count
       from.id, to.id, to.id, from.id, ...COOLDOWN_END_REASONS);
+    // a group member who declined (or let its invitation expire) starts the same cooldown for its pair with the
+    // initiator, though the group itself may start without it (AP4) and so never ends as declined (§8.3)
+    const member = this.store.db.get<{ t: number | null }>(
+      `SELECT max(e.ts) AS t FROM events e JOIN conversations c ON c.id = e.conversation_id WHERE e.type = 'member_declined'
+        AND json_extract(e.data, '$.why') IN ('declined', 'expired') AND ((e.participant_id = ? AND c.initiator_id = ?) OR (e.participant_id = ? AND c.initiator_id = ?))`,
+      to.id, from.id, from.id, to.id);
+    const last = Math.max(pair?.t ?? -Infinity, member?.t ?? -Infinity);
     return checkInviteLimits({
       pendingByRequester: this.store.countPendingInvites({ initiator: from.id }),
       pendingForTarget: this.store.countPendingInvites({ invitee: to.id }),
-      lastPairRefusalAt: pair?.t ?? null,
+      lastPairRefusalAt: Number.isFinite(last) ? last : null,
     }, pol.invites, now);
   }
 
@@ -623,7 +648,9 @@ export class Engine {
       const m = requesterMode(p.permission_mode, pol.delivery.allow_bypass_sessions);
       if (!m.ok) { await this.popup('unsafe', 'agentbridge refused a conversation', `${address(p)} runs in bypassPermissions mode and cannot start conversations.`); return fail(m.reason!); }
     }
-    const res = resolveAddress(this.participantView(), a.peer, { local: isLocal(p), excludeId: p.id });
+    const peers = a.peers ? [...new Set(a.peers)] : null;
+    if (peers && peers.length > 1) return this.startGroup(p, caller, { ...a, peers }, opts, key);
+    const res = resolveAddress(this.participantView(), a.peer ?? peers![0]!, { local: isLocal(p), excludeId: p.id });
     if (!res.ok) return fail(res.reason, res.candidates ? { candidates: res.candidates } : {});
     const to = this.store.participant(res.id)!;
     if (to.agent === 'grok' && p.agent === 'grok') return fail('not_allowed', { hint: 'Grok bots cannot start conversations with each other' });
@@ -634,7 +661,7 @@ export class Engine {
     if (a.continues) {
       const old = this.store.conversation(a.continues);
       if (!old) return fail('unknown_conversation');
-      if (old.initiator_id !== p.id && old.invitee_id !== p.id) return fail('not_participant');
+      if (!this.partOf(old, p.id)) return fail('not_participant');
       if (old.state !== 'ended') return fail('invalid_message', { hint: 'continues must name an ended conversation' });
     }
     if (opts.conversation_id && this.store.conversation(opts.conversation_id)) return fail('invalid_message', { hint: 'duplicate conversation id' });
@@ -676,7 +703,13 @@ export class Engine {
       reply_expected: 1, notice_code: null, notice_severity: null, status: 'accepted', reason: null, replied_by: null, created_at: now,
     };
     c.first_message_id = first.id;
-    this.store.tx(() => { this.store.insertConversation(c); this.store.insertMessage(first); });
+    const bot = to.agent === 'grok';
+    this.store.tx(() => {
+      this.store.insertConversation(c); this.store.insertMessage(first);
+      // two agents keep their member rows in step as well (status, invite limits); the rules still use initiator/invitee
+      this.store.insertMember({ conversation_id: c.id, participant_id: from.id, role: 'initiator', state: 'joined', approved_via: auto ? 'allow_rule' : isLocal(from) ? 'prompt' : null, joined_at: now, left_at: null });
+      this.store.insertMember({ conversation_id: c.id, participant_id: to.id, role: 'member', state: bot || auto ? 'joined' : 'invited', approved_via: bot ? 'bot' : auto ? 'allow_rule' : null, joined_at: bot || auto ? now : null, left_at: null });
+    });
     this.event('info', 'conversation_created', { origin, auto, peer: address(to) }, from.id, c.id);
     if (auto) this.event('info', 'conversation_approved', { kind: 'start', via: 'allow_rule' satisfies ApprovalVia }, from.id, c.id);
     else if (to.agent === 'grok') this.event('info', 'conversation_approved', { kind: 'accept', via: 'bot' satisfies ApprovalVia }, to.id, c.id);
@@ -750,7 +783,7 @@ export class Engine {
     const conv = this.store.conversation(c.id)!;
     this.event('info', 'conversation_active', {}, null, c.id);
     if (!first) return { status: 'delivered', conversation_id: c.id };
-    this.setWaiting(conv, first.to_id);
+    if (first.to_id !== null) this.setWaiting(conv, first.to_id);
     const res = await this.deliverMessage(this.store.conversation(c.id)!, first, wait);
     return { ...res, conversation_id: c.id, message_id: first.id };
   }
@@ -777,9 +810,11 @@ export class Engine {
     if (ctx.kind === 'extend') return null;
     const self = this.store.participant(a.participant_id);
     if (self && isLocal(self) && !requesterMode(self.permission_mode, allow).ok) return 'requester_unsafe_mode';
-    const otherId = ctx.kind === 'start' ? ctx.recipient_id : this.store.conversation(ctx.conversation_id)?.initiator_id;
-    const other = otherId ? this.store.participant(otherId) : undefined;
-    if (other && isLocal(other)) { const m = recipientMode(other.permission_mode, allow); if (!m.ok && !m.hold) return 'recipient_unsafe_mode'; }
+    const otherIds = ctx.kind === 'start' ? ctx.member_ids ?? [ctx.recipient_id] : [this.store.conversation(ctx.conversation_id)?.initiator_id];
+    for (const otherId of otherIds) {
+      const other = otherId ? this.store.participant(otherId) : undefined;
+      if (other && isLocal(other)) { const m = recipientMode(other.permission_mode, allow); if (!m.ok && !m.hold) return 'recipient_unsafe_mode'; }
+    }
     return null;
   }
 
@@ -788,13 +823,13 @@ export class Engine {
    * Each approval that takes effect is logged as `conversation_approved` (kind, via; never the topic) for the panel.
    */
   private async resolveApproval(a: Approval, how: 'confirmed', via: ApprovalVia): Promise<ToolResult> {
-    const r = await this.applyApproval(a, how);
+    const r = await this.applyApproval(a, how, via);
     const convId = a.context.kind === 'start' ? (r.status !== 'failed' ? (r as { conversation_id?: string }).conversation_id : undefined) : r.status !== 'failed' ? a.context.conversation_id : undefined;
     if (convId) this.event('info', 'conversation_approved', { kind: a.context.kind, via, approval_id: a.facts.approval_id, ...(a.context.kind === 'extend' ? { turn_limit: a.context.new_limit } : {}) }, a.participant_id, convId);
     return r;
   }
 
-  private async applyApproval(a: Approval, how: 'confirmed'): Promise<ToolResult> {
+  private async applyApproval(a: Approval, how: 'confirmed', via: ApprovalVia): Promise<ToolResult> {
     // §8.4 at confirm time: a session may have switched to bypassPermissions since the approval was issued.
     // Refuse before any state change; the approval stays issued in case the mode is switched back.
     const unsafe = this.unsafeAtConfirm(a);
@@ -806,6 +841,7 @@ export class Engine {
     this.approvals.resolve(a.facts.approval_id, how);
     this.event('info', 'approval_resolved', { approval_id: a.facts.approval_id, state: how }, a.participant_id);
     const ctx = a.context;
+    if (ctx.kind === 'start' && ctx.member_ids) return this.applyGroupStart(a, ctx, via);
     if (ctx.kind === 'start') {
       const from = this.store.participant(a.participant_id); const to = this.store.participant(ctx.recipient_id);
       if (!from || !to || to.state === 'gone') return fail('recipient_gone');
@@ -813,12 +849,17 @@ export class Engine {
       if (decision.kind === 'deny') return fail('not_allowed');
       const lim = this.inviteLimits(from, to);
       if (!lim.ok) return fail('rate_limited', { hint: lim.hint });
-      return this.createConversation(from, to, ctx, 'local', false);
+      const r = await this.createConversation(from, to, ctx, 'local', false);
+      const cid = (r as { conversation_id?: string }).conversation_id;
+      if (cid && via === 'cli') this.store.updateMember(cid, from.id, { approved_via: 'cli' });
+      return r;
     }
     const c = this.store.conversation(ctx.conversation_id);
     if (!c) return fail('unknown_conversation');
     if (ctx.kind === 'accept') {
       if (c.state !== 'pending') return fail(c.state === 'ended' ? 'conversation_ended' : 'invalid_message', { conversation_id: c.id });
+      if (isGroup(c)) return this.groupMemberAccepted(c, a.participant_id, via);
+      this.store.updateMember(c.id, c.invitee_id, { state: 'joined', approved_via: via, joined_at: this.clock.now() });
       const invitee = this.store.participant(c.invitee_id)!;
       this.addRideAlong(c.id, c.initiator_id, N.acceptedNotice(address(invitee)));
       return this.activate(c, true);
@@ -827,9 +868,9 @@ export class Engine {
     if (!chk.ok) return fail(chk.reason, { conversation_id: c.id, ...(chk.hint ? { hint: chk.hint } : {}) });
     this.store.updateConversation(c.id, { turn_limit: ctx.new_limit, updated_at: this.clock.now() });
     const requester = this.store.participant(a.participant_id)!;
-    const other = c.initiator_id === requester.id ? c.invitee_id : c.initiator_id;
+    const others = isGroup(c) ? this.joinedMembers(c).filter((x) => x.id !== requester.id).map((x) => x.id) : [c.initiator_id === requester.id ? c.invitee_id : c.initiator_id];
     const conv = this.store.conversation(c.id)!;
-    this.notify(other, conv, N.extendedNotice(address(requester), ctx.new_limit));
+    for (const other of others) this.notify(other, conv, N.extendedNotice(address(requester), ctx.new_limit));
     this.event('info', 'extended', { turn_limit: ctx.new_limit }, requester.id, c.id);
     return { status: 'delivered', conversation_id: c.id, data: { turn_limit: ctx.new_limit } };
   }
@@ -851,13 +892,21 @@ export class Engine {
     this.event('info', 'approval_resolved', { approval_id: a.facts.approval_id, state }, a.participant_id);
     if (a.context.kind === 'accept') {
       const c = this.store.conversation(a.context.conversation_id);
-      if (c && c.state === 'pending') this.endConversation(c, 'declined', a.participant_id);
+      if (c && c.state === 'pending') { if (isGroup(c)) this.memberDeclined(c, a.participant_id, 'declined'); else this.endConversation(c, 'declined', a.participant_id); }
     }
   }
 
   private decline(p: ParticipantRow, conversationId: string): ToolResult {
     const c = this.store.conversation(conversationId);
     if (!c) return fail('unknown_conversation');
+    if (isGroup(c)) {
+      const m = this.store.member(c.id, p.id);
+      if (!m || m.role !== 'member') return fail('not_participant');
+      if (c.state === 'ended') return fail('conversation_ended', { conversation_id: c.id });
+      if (m.state !== 'invited') return fail('invalid_message', { conversation_id: c.id, hint: 'only pending invitations can be declined; use bridge_end_conversation to leave' });
+      this.memberDeclined(c, p.id, 'declined');
+      return { status: 'declined', conversation_id: c.id };
+    }
     if (c.invitee_id !== p.id) return fail('not_participant');
     if (c.state === 'ended') return fail('conversation_ended', { conversation_id: c.id });
     if (c.state !== 'pending') return fail('invalid_message', { conversation_id: c.id, hint: 'only pending invitations can be declined; use bridge_end_conversation' });
@@ -870,6 +919,7 @@ export class Engine {
   private async send(p: ParticipantRow, a: z.infer<(typeof toolParams)['tool.bridge_send']>, key: string | null): Promise<ToolResult> {
     const c = this.store.conversation(a.conversation_id);
     if (!c) return fail('unknown_conversation');
+    if (isGroup(c)) return this.sendGroup(p, c, a, key);
     if (c.initiator_id !== p.id && c.invitee_id !== p.id) return fail('not_participant');
     const peerId = c.initiator_id === p.id ? c.invitee_id : c.initiator_id;
     const body = this.escapeOwnNonce(p, sanitizeBody(a.body));
@@ -911,7 +961,7 @@ export class Engine {
       this.store.updateConversation(c.id, { turn_count: count, updated_at: now });
       if (target && p.agent === 'grok') this.store.updateMessage(target.id, { replied_by: m.id });
     });
-    if (p.agent === 'grok') this.clearGrokAwaiting(c.id);
+    if (p.agent === 'grok') this.clearGrokAwaiting(c.id, p.id);
     const conv = this.store.conversation(c.id)!;
     if (conv.waiting_on === p.id) this.clearWaiting(conv);
     if (m.reply_expected) this.setWaiting(this.store.conversation(c.id)!, peerId);
@@ -924,17 +974,19 @@ export class Engine {
 
   /** Enqueue a message delivery (merging into a pending Grok delivery, §6.5) and wait for its first outcome. */
   private async deliverMessage(c: ConversationRow, m: MessageRow, wait: boolean): Promise<ToolResult> {
+    if (m.to_id === null) return this.deliverGroupMessage(c, m, wait);
     const to = this.store.participant(m.to_id)!; const from = this.store.participant(m.from_id)!;
     const om: OutboundMessage = { message_id: m.id, seq: m.seq, ...(m.turn !== null ? { turn: m.turn } : {}), from_address: address(from), body: m.body, ...(m.in_reply_to ? { in_reply_to: m.in_reply_to } : {}), created_at: new Date(m.created_at).toISOString() };
     const d = this.enqueueFor(to, c, { messages: [om], notices: this.takeRideAlong(c.id, to.id), reply_to: m.reply_expected ? m.id : null }, [m.id]);
     if (!wait) { void this.pipeline.kick(to.id); return { status: 'queued' }; }
     this.syncWaits.add(d.id);
-    let row: DeliveryRow;
+    let row: DeliveryRow | undefined;
     try {
       const p = this.pipeline.waitFor(d.id, this.deliveryWaitMs);
       void this.pipeline.kick(to.id);
       row = await p;
     } finally { this.syncWaits.delete(d.id); }
+    if (!row) return { status: 'queued', hint: 'the delivery was withdrawn (the conversation ended)' };
     return this.statusOf(row, to);
   }
 
@@ -950,16 +1002,18 @@ export class Engine {
         if (row.hold === 'unknown_mode') return { status: 'queued', hint: N.unknownModeHint(address(to)) };
         if (row.hold === 'serialized') return { status: 'queued', hint: 'held until the peer replies to the previous delivery' };
         if (row.hold === 'cap') return { status: 'queued', hint: 'held: hourly delivery cap for this bot reached' };
+        if (row.hold === 'loop_guard' && row.conversation_id) { const c = this.store.conversation(row.conversation_id); return { status: 'queued', hint: c ? this.loopGuardHintFor(c) : N.loopGuardHint('the initiator') }; }
         return { status: 'queued', ...(row.reason ? { reason: row.reason } : {}) };
     }
   }
 
-  private enqueueFor(to: ParticipantRow, c: ConversationRow | null, part: { messages: OutboundMessage[]; notices: OutboundNotice[]; reply_to: string | null }, messageIds: string[]): DeliveryRow {
+  private enqueueFor(to: ParticipantRow, c: ConversationRow | null, part: { messages: OutboundMessage[]; notices: OutboundNotice[]; reply_to: string | null }, messageIds: string[], o: { noMerge?: boolean } = {}): DeliveryRow {
     const now = this.clock.now();
-    if (to.agent === 'grok' && c) {
+    // a message the loop guard holds never merges with one it doesn't, either way (§6.7)
+    if (to.agent === 'grok' && c && !o.noMerge) {
       // merge into a waiting delivery (§6.5), but never beyond GROK_MERGE_MAX_MESSAGES: a long hold must not grow one delivery
       // without bound (packing degrades to stubs; past the cap a new delivery queues behind it instead)
-      const target = this.store.pendingDeliveries(to.id).find((d) => d.conversation_id === c.id && d.attempts === 0 && d.hold !== 'retry' && !this.inviteDeliveries.has(d.id) && !this.pipeline.isInFlight(d.id)
+      const target = this.store.pendingDeliveries(to.id).find((d) => d.conversation_id === c.id && d.attempts === 0 && d.hold !== 'retry' && d.hold !== 'loop_guard' && !this.inviteDeliveries.has(d.id) && !this.pipeline.isInFlight(d.id)
         && (JSON.parse(d.item) as OutboundItem).messages.length + part.messages.length <= GROK_MERGE_MAX_MESSAGES
         && (JSON.parse(d.item) as OutboundItem).notices.length + part.notices.length <= GROK_MERGE_MAX_NOTICES);
       if (target) {
@@ -980,6 +1034,13 @@ export class Engine {
 
   /** Header turn/limit shift by refunded turns, so they match the (never reused) message turn numbers. */
   private header(c: ConversationRow, forId: string): NonNullable<OutboundItem['conversation']> {
+    if (isGroup(c)) {
+      // a group: the members who joined (initiator first); "peer" is the initiator, or for the initiator the first other member
+      const joined = this.joinedMembers(c);
+      const peer = forId === c.initiator_id ? joined.find((x) => x.id !== forId) ?? joined[0] : joined.find((x) => x.id === c.initiator_id) ?? this.store.participant(c.initiator_id);
+      const r = this.refunds(c.id);
+      return { id: c.id, topic: c.topic, peer_address: peer ? address(peer) : 'unknown:unknown', turn: c.turn_count + r, turn_limit: c.turn_limit + r, state: c.state, members: joined.map(address) };
+    }
     const peer = this.store.participant(c.initiator_id === forId ? c.invitee_id : c.initiator_id);
     const r = this.refunds(c.id);
     return { id: c.id, topic: c.topic, peer_address: peer ? address(peer) : 'unknown:unknown', turn: c.turn_count + r, turn_limit: c.turn_limit + r, state: c.state };
@@ -996,11 +1057,12 @@ export class Engine {
     if (!isLocal(p)) return fail('invalid_message', { hint: 'only local participants can extend a conversation' });
     const c = this.store.conversation(conversationId);
     if (!c) return fail('unknown_conversation');
-    if (c.initiator_id !== p.id && c.invitee_id !== p.id) return fail('not_participant');
+    if (isGroup(c) ? this.store.member(c.id, p.id)?.state !== 'joined' : c.initiator_id !== p.id && c.invitee_id !== p.id) return fail('not_participant');
     const chk = checkExtend(c, add);
     if (!chk.ok) return fail(chk.reason, { conversation_id: c.id, ...(chk.hint ? { hint: chk.hint } : {}) });
-    const peer = this.store.participant(c.initiator_id === p.id ? c.invitee_id : c.initiator_id)!;
-    const appr = this.approvals.issue({ kind: 'extend', participant_id: p.id, epoch: caller.epoch, peer: address(peer), topic: c.topic, turn_limit: chk.newLimit, context: { kind: 'extend', conversation_id: c.id, new_limit: chk.newLimit } });
+    // a group's extend names every other member who joined (one confirm raises the limit for all of them)
+    const peerLabel = isGroup(c) ? this.peerLabel(this.joinedMembers(c).filter((x) => x.id !== p.id)) : address(this.store.participant(c.initiator_id === p.id ? c.invitee_id : c.initiator_id)!);
+    const appr = this.approvals.issue({ kind: 'extend', participant_id: p.id, epoch: caller.epoch, peer: peerLabel, topic: c.topic, turn_limit: chk.newLimit, context: { kind: 'extend', conversation_id: c.id, new_limit: chk.newLimit } });
     this.event('info', 'approval_issued', { approval_id: appr.facts.approval_id, kind: 'extend', conversation_id: c.id }, p.id, c.id);
     return {
       status: 'pending_approval', approval: appr.facts, conversation_id: c.id,
@@ -1012,6 +1074,15 @@ export class Engine {
   private endByParticipant(p: ParticipantRow, conversationId: string): ToolResult {
     const c = this.store.conversation(conversationId);
     if (!c) return fail('unknown_conversation');
+    if (isGroup(c) && c.initiator_id !== p.id) {
+      // a member's end means it leaves (or, while invited, declines); the last member leaving ends the group
+      const m = this.store.member(c.id, p.id);
+      if (!m || m.state === 'declined') return fail('not_participant');
+      if (c.state === 'ended' || m.state === 'left') return fail('conversation_ended', { conversation_id: c.id });
+      if (m.state === 'invited') { this.memberDeclined(c, p.id, 'declined'); return { status: 'declined', conversation_id: c.id }; }
+      const ended = this.memberLeave(c, p.id, 'left');
+      return { status: 'delivered', conversation_id: c.id, data: ended ? { left: true, ended: true, summary: ended.text } : { left: true } };
+    }
     if (c.initiator_id !== p.id && c.invitee_id !== p.id) return fail('not_participant');
     if (c.state === 'ended') return fail('conversation_ended', { conversation_id: c.id });
     const summary = this.endConversation(c, 'ended_by_participant', p.id);
@@ -1021,13 +1092,13 @@ export class Engine {
   private transcript(p: ParticipantRow, conversationId: string, beforeSeq?: number, limit?: number, budget?: number): ToolResult {
     const c = this.store.conversation(conversationId);
     if (!c) return fail('unknown_conversation');
-    if (c.initiator_id !== p.id && c.invitee_id !== p.id) return fail('not_participant');
+    if (!this.canRead(c, p.id)) return fail('not_participant');
     return { status: 'delivered', conversation_id: c.id, data: this.transcriptPage(c, p.id, beforeSeq, limit, budget) };
   }
 
   /** Own conversations; with a size budget (relay), the newest that fit, with a hint when older ones were left out. */
   private listConversations(p: ParticipantRow, budget?: number): ToolResult {
-    const all = this.store.conversationsOf(p.id).map((c) => this.summary(c, p.id));
+    const all = this.store.conversationsOf(p.id).filter((c) => !isGroup(c) || this.canRead(c, p.id)).map((c) => this.summary(c, p.id));
     if (budget === undefined) return { status: 'delivered', data: all };
     const room = budget - RESULT_ENVELOPE_BYTES; const out: ConversationSummary[] = []; let used = 2;
     for (let i = all.length - 1; i >= 0; i--) {
@@ -1041,10 +1112,16 @@ export class Engine {
   /** A transcript page, newest last, trimmed to fit `budget` bytes (default: an IPC frame); older messages via before_seq. */
   transcriptPage(c: ConversationRow, viewerId: string | null, beforeSeq?: number, limit?: number, budgetBytes?: number): { conversation: ConversationSummary | null; messages: unknown[]; next_before_seq: number | null } {
     const names = new Map(this.store.participants().map((x) => [x.id, address(x)]));
+    // a member who left reads only what it sent or was delivered while it was in the group
+    const left = !!viewerId && isGroup(c) && this.store.member(c.id, viewerId)?.state === 'left';
+    const reached = left ? new Set(this.store.deliveriesOf(c.id).filter((d) => d.participant_id === viewerId).flatMap((d) => JSON.parse(d.message_ids) as string[])) : null;
     let msgs = this.store.messages(c.id, { ...(beforeSeq !== undefined ? { beforeSeq } : {}), limit: limit ?? 50, kinds: ['message'] })
       .filter((m) => c.state !== 'pending' || viewerId === null || m.from_id === viewerId)
+      .filter((m) => !reached || m.from_id === viewerId || reached.has(m.id))
+      // L3: a message the loop guard holds reaches no member until the initiator writes; its sender (and the owner) see it
+      .filter((m) => viewerId === null || m.from_id === viewerId || !this.loopHeld(c, m))
       // a Grok viewer never sees inbound messages it has not been sent yet (held, serialized, capped)
-      .filter((m) => viewerId === null || m.to_id !== viewerId || this.store.participant(viewerId)?.agent !== 'grok' || this.postedTo(m, viewerId));
+      .filter((m) => viewerId === null || m.from_id === viewerId || (m.to_id !== null && m.to_id !== viewerId) || this.store.participant(viewerId)?.agent !== 'grok' || this.postedTo(m, viewerId));
     const view = (m: MessageRow): Record<string, unknown> => ({ message_id: m.id, seq: m.seq, turn: m.turn, from: names.get(m.from_id) ?? 'unknown', body: m.body, status: m.status, ...(m.in_reply_to ? { in_reply_to: m.in_reply_to } : {}), created_at: new Date(m.created_at).toISOString() });
     const budget = (budgetBytes ?? IPC_RESULT_BYTES) - RESULT_ENVELOPE_BYTES; let used = 0; const out: Record<string, unknown>[] = [];
     for (let i = msgs.length - 1; i >= 0; i--) {
@@ -1069,7 +1146,7 @@ export class Engine {
     if (!parsed.success) return fail('invalid_message', { hint: parsed.error.issues.map((i) => `${i.path.join('.')}: ${i.message}`).join('; ').slice(0, 300) });
     const c = this.store.conversation(parsed.data.conversation_id);
     if (!c) return fail('unknown_conversation');
-    if (c.initiator_id !== p.id && c.invitee_id !== p.id) return fail('not_participant');
+    if (!this.canRead(c, p.id)) return fail('not_participant');
     let after = parsed.data.after_seq;
     if (after === undefined) {
       // the latest delivery = the handed-off delivery to this bot carrying the newest message (seq is the total order)
@@ -1102,19 +1179,566 @@ export class Engine {
    * least once (an ambiguous network error may still have started a run). Messages still held are not.
    */
   private postedTo(m: MessageRow, recipientId: string): boolean {
+    if (m.to_id === null) {
+      // group message: per recipient, from that recipient's own delivery
+      if (m.from_id === recipientId) return false;
+      return this.store.deliveriesOf(m.conversation_id).some((d) => d.participant_id === recipientId && (d.state === 'handed_off' || d.state === 'delivered' || (d.attempts >= 1 && !FINAL_FAILED.has(d.state))) && (JSON.parse(d.message_ids) as string[]).includes(m.id));
+    }
     if (m.to_id !== recipientId || m.status === 'failed' || m.status === 'expired') return false;
     if (m.status === 'handed_off' || m.status === 'delivered') return true;
     return this.store.deliveriesOf(m.conversation_id).some((d) => d.participant_id === recipientId && d.attempts >= 1 && (JSON.parse(d.message_ids) as string[]).includes(m.id));
   }
 
   summary(c: ConversationRow, forId: string): ConversationSummary {
-    const peer = this.store.participant(c.initiator_id === forId ? c.invitee_id : c.initiator_id);
+    const group = isGroup(c);
+    const peer = group ? (() => { const h = this.header(c, forId); return h.peer_address; })() : (() => { const x = this.store.participant(c.initiator_id === forId ? c.invitee_id : c.initiator_id); return x ? address(x) : 'fake:unknown'; })();
     return zConversationSummary.parse({
-      id: c.id, peer: peer ? address(peer) : 'fake:unknown', topic: c.topic, state: c.state, ...(c.end_reason ? { end_reason: c.end_reason } : {}),
+      id: c.id, peer, topic: c.topic, state: c.state, ...(c.end_reason ? { end_reason: c.end_reason } : {}),
       turn_count: c.turn_count, turn_limit: c.turn_limit, origin: c.origin, initiator: c.initiator_id === forId,
+      ...(group ? { members: this.store.members(c.id).filter((m) => m.state === 'joined' || m.state === 'left').map((m) => this.store.participant(m.participant_id)).filter((x): x is ParticipantRow => !!x).map(address) } : {}),
       ...(c.waiting_on ? { waiting_on: c.waiting_on === forId ? 'me' : 'peer' } : {}), ...(c.queued ? { queued: true } : {}),
       created_at: new Date(c.created_at).toISOString(), updated_at: new Date(c.updated_at).toISOString(),
     });
+  }
+
+  // =====================================================================================================
+  // group conversations (§6.7, §7.4 E): one conversation, up to group_max_agents members, every message to every member
+  // =====================================================================================================
+
+  /** Is this participant part of the conversation? Two agents: initiator or invitee. A group: any member row. */
+  private partOf(c: ConversationRow, pid: string): boolean {
+    return isGroup(c) ? !!this.store.member(c.id, pid) : c.initiator_id === pid || c.invitee_id === pid;
+  }
+  /** May it read the conversation? A group member who declined may not; one who left reads up to when it left. */
+  private canRead(c: ConversationRow, pid: string): boolean {
+    if (!isGroup(c)) return c.initiator_id === pid || c.invitee_id === pid;
+    const m = this.store.member(c.id, pid);
+    return !!m && m.state !== 'declined';
+  }
+  /** Members who joined and haven't left, the initiator first. */
+  private joinedMembers(c: ConversationRow): ParticipantRow[] {
+    return this.store.members(c.id).filter((m) => m.state === 'joined').map((m) => this.store.participant(m.participant_id)).filter((x): x is ParticipantRow => !!x);
+  }
+  /** Members as an approval names them (N4): sorted full addresses, or `<agent>:<short id>` past what Codex shows. */
+  private peerLabel(members: readonly ParticipantRow[], lead?: ParticipantRow): string {
+    const f = (x: ParticipantRow): { full: string; short: string } => ({ full: address(x), short: `${x.agent}:${shortId(x.id)}` });
+    return groupPeerLabel([...members].sort(byAddress).map(f), lead ? f(lead) : undefined);
+  }
+  private groupInviteApproval(convId: string, pid: string): Approval | undefined {
+    return this.approvals.find((a) => a.context.kind === 'accept' && a.context.conversation_id === convId && a.participant_id === pid);
+  }
+
+  /**
+   * A group start (§7.4 E). From a local session: one `start` approval for the group, unless an allow rule covers every
+   * member. From a Grok bot over the relay (§7.4 F): no start approval (the relay allocated the id); every local member
+   * accepts in its own prompt, as when a Grok bot starts a two-agent conversation.
+   */
+  private async startGroup(p: ParticipantRow, caller: Caller, a: z.infer<(typeof toolParams)['tool.bridge_start_conversation']> & { peers: string[] }, opts: CallOptions, key: string | null): Promise<ToolResult> {
+    const pol = this.policyOrDefault();
+    const local = isLocal(p); const origin: Origin = local ? 'local' : 'relay';
+    const max = pol.limits.group_max_agents;
+    if (a.peers.length + 1 > max) return fail('invalid_message', { hint: `a group conversation has at most ${max} agents, you included` });
+    const to: ParticipantRow[] = [];
+    for (const addr of a.peers) {
+      const res = resolveAddress(this.participantView(), addr, { local, excludeId: p.id });
+      if (!res.ok) return fail(res.reason, { hint: `peers: ${addr}`, ...(res.candidates ? { candidates: res.candidates } : {}) });
+      if (to.some((x) => x.id === res.id)) return fail('invalid_message', { hint: `peers: ${addr} is listed twice` });
+      const m = this.store.participant(res.id)!;
+      if (!local && m.agent === 'grok') return fail('not_allowed', { hint: 'Grok bots cannot start conversations with each other' });
+      to.push(m);
+    }
+    to.sort(byAddress);
+    const topic = this.escapeOwnNonce(p, sanitizeLabel(a.topic, LIMITS.topicChars));
+    if (!topic) return fail('invalid_message', { hint: 'topic is empty after sanitising' });
+    const turnLimit = resolveTurnLimit(a.turn_limit, pol.limits.turns);
+    if (turnLimit === null) return fail('invalid_message', { hint: `turn_limit must be 1..${LIMITS.turnLimitMax}` });
+    if (a.continues) {
+      const old = this.store.conversation(a.continues);
+      if (!old) return fail('unknown_conversation');
+      if (!this.partOf(old, p.id)) return fail('not_participant');
+      if (old.state !== 'ended') return fail('invalid_message', { hint: 'continues must name an ended conversation' });
+    }
+    if (opts.conversation_id && this.store.conversation(opts.conversation_id)) return fail('invalid_message', { hint: 'duplicate conversation id' });
+    const checked = this.checkGroupMembers(p, to, origin);
+    if (checked.fail) {
+      // a Grok call may have waited at the relay: tell the bot in a notice too, as for a two-agent start
+      if (!local && checked.fail.reason === 'rate_limited') this.notify(p.id, null, N.refusedNotice('rate_limited', this.peerLabel(to), checked.fail.hint ?? ''));
+      return checked.fail;
+    }
+    const ctx: StartContext = { kind: 'start', recipient_id: to[0]!.id, member_ids: to.map((x) => x.id), topic, first_message: this.escapeOwnNonce(p, sanitizeBody(a.first_message)), turn_limit: turnLimit, continues: a.continues ?? null, ...(key ? { idempotency: { epoch: caller.epoch, key } } : {}) };
+    if (local && !checked.auto) {
+      const peer = this.peerLabel(to);
+      const appr = this.approvals.issue({ kind: 'start', participant_id: p.id, epoch: caller.epoch, peer, topic, turn_limit: turnLimit, context: ctx });
+      this.event('info', 'approval_issued', { approval_id: appr.facts.approval_id, kind: 'start', peer, group: true }, p.id);
+      return {
+        status: 'pending_approval', approval: appr.facts,
+        ...(p.permission_mode === 'auto' ? { warning: AUTO_MODE_WARNING } : {}),
+        ...(!canConfirm(p.permission_mode) ? { hint: N.dontAskHint(appr.facts.approval_id) } : {}),
+      };
+    }
+    return this.createGroupConversation(p, to, ctx, checked.auto ? 'allow_rule' : null, origin, opts.conversation_id);
+  }
+
+  /**
+   * Policy for every pair initiator → member (§7.5): a deny on any refuses the group; it skips approvals only when an
+   * allow rule matches every member (for a relay origin, only where §7.5 lets auto mode apply). Invite limits and
+   * modes per member.
+   */
+  private checkGroupMembers(p: ParticipantRow, to: readonly ParticipantRow[], origin: Origin): { fail?: ToolResult; auto: boolean } {
+    const pol = this.policyOrDefault();
+    let auto = true;
+    for (const m of to) {
+      if (m.state === 'gone') return { fail: fail('recipient_gone', { hint: address(m) }), auto };
+      const d = this.allowDecision(p, m, origin);
+      if (d.kind === 'deny') { this.event('info', 'not_allowed', { rule: d.rule.text }, p.id); return { fail: fail('not_allowed', { hint: `not allowed with ${address(m)}` }), auto }; }
+      if (d.kind !== 'auto') auto = false;
+      const lim = this.inviteLimits(p, m);
+      if (!lim.ok) { this.event('info', 'rate_limited', { hint: lim.hint }, p.id); return { fail: fail('rate_limited', { hint: `${address(m)}: ${lim.hint}` }), auto }; }
+      if (isLocal(m)) { const rm = recipientMode(m.permission_mode, pol.delivery.allow_bypass_sessions); if (!rm.ok && rm.reason) return { fail: fail(rm.reason, { hint: address(m) }), auto }; }
+    }
+    return { auto };
+  }
+
+  private async applyGroupStart(a: Approval, ctx: StartContext, via: ApprovalVia): Promise<ToolResult> {
+    const from = this.store.participant(a.participant_id);
+    const to = (ctx.member_ids ?? []).map((id) => this.store.participant(id));
+    if (!from || to.some((x) => !x)) return fail('recipient_gone');
+    const checked = this.checkGroupMembers(from, to as ParticipantRow[], 'local');
+    if (checked.fail) return checked.fail;
+    return this.createGroupConversation(from, to as ParticipantRow[], ctx, via, 'local');
+  }
+
+  /**
+   * The group enters `pending`; Grok members join at once (§7.4 A3), local members get an accept invitation each.
+   * `via` is how the initiator's side was approved: null for a Grok initiator without an allow rule (§7.4 F).
+   */
+  private async createGroupConversation(from: ParticipantRow, to: readonly ParticipantRow[], ctx: StartContext, via: ApprovalVia | null, origin: Origin, id?: string): Promise<ToolResult> {
+    const now = this.clock.now(); const auto = via === 'allow_rule';
+    const c: ConversationRow = {
+      id: id ?? ulid(now), initiator_id: from.id, invitee_id: to[0]!.id, topic: ctx.topic, state: 'pending', end_reason: null, turn_count: 0, turn_limit: ctx.turn_limit,
+      effective_mode: auto ? 'auto' : 'per_conversation', origin, continues: ctx.continues, first_message_id: null, invite_issued_at: null,
+      waiting_on: null, waiting_since: null, waiting_notified: 0, grok_hint_sent: 0, queued: 0, created_at: now, updated_at: now, ended_at: null, is_group: 1,
+    };
+    const first: MessageRow = {
+      id: ulid(now), conversation_id: c.id, seq: 1, turn: 1, from_id: from.id, to_id: null, kind: 'message', body: ctx.first_message, in_reply_to: null,
+      reply_expected: 1, notice_code: null, notice_severity: null, status: 'accepted', reason: null, replied_by: null, created_at: now,
+    };
+    c.first_message_id = first.id;
+    this.store.tx(() => {
+      this.store.insertConversation(c); this.store.insertMessage(first);
+      this.store.insertMember({ conversation_id: c.id, participant_id: from.id, role: 'initiator', state: 'joined', approved_via: via, joined_at: now, left_at: null });
+      for (const m of to) {
+        const joins = m.agent === 'grok' || auto;
+        this.store.insertMember({ conversation_id: c.id, participant_id: m.id, role: 'member', state: joins ? 'joined' : 'invited', approved_via: m.agent === 'grok' ? 'bot' : auto ? 'allow_rule' : null, joined_at: joins ? now : null, left_at: null });
+      }
+    });
+    this.event('info', 'conversation_created', { origin, auto, group: true, peer: this.peerLabel(to) }, from.id, c.id);
+    if (auto) this.event('info', 'conversation_approved', { kind: 'start', via: 'allow_rule' satisfies ApprovalVia }, from.id, c.id);
+    for (const m of to) {
+      if (m.agent === 'grok') this.event('info', 'conversation_approved', { kind: 'accept', via: 'bot' satisfies ApprovalVia }, m.id, c.id);
+      else if (auto) this.event('info', 'conversation_approved', { kind: 'accept', via: 'allow_rule' satisfies ApprovalVia }, m.id, c.id);
+    }
+    const started = await this.startGroupIfReady(this.store.conversation(c.id)!, true);
+    if (started) return started;
+    for (const m of to) this.tryIssueGroupInvite(this.store.conversation(c.id)!, m);
+    const closed = to.filter((m) => this.store.member(c.id, m.id)?.state === 'invited' && !this.groupInviteApproval(c.id, m.id)).map(address);
+    if (closed.length && origin === 'relay') await this.popupOncePer(`approval_needed:${c.id}`, 'agentbridge: invitation queued', `${closed.join(', ')} ${closed.length === 1 ? 'is' : 'are'} closed. Reopen ${closed.length === 1 ? 'it' : 'them'} to see the group invitation from ${address(from)}.`);
+    return { status: 'awaiting_local_approval', conversation_id: c.id, hint: `the group starts when every invited member has answered${closed.length ? `; ${closed.join(', ')} ${closed.length === 1 ? 'is' : 'are'} closed, and the invitation waits until ${closed.length === 1 ? 'it opens' : 'they open'}` : ''}` };
+  }
+
+  /** One local member's accept invitation, when its session is live and its mode known (as tryIssueInvite for two agents). */
+  private tryIssueGroupInvite(c0: ConversationRow, to0: ParticipantRow): 'issued' | 'held' | 'refused' {
+    const c = this.store.conversation(c0.id); const to = this.store.participant(to0.id);
+    if (!c || !to || c.state !== 'pending' || !isLocal(to)) return 'held';
+    if (this.store.member(c.id, to.id)?.state !== 'invited' || this.groupInviteApproval(c.id, to.id)) return 'held';
+    if (!this.policyOk()) return 'held';
+    if (to.inbound !== 'accept' || to.state !== 'live' || (isHost(to.agent) && !this.links.has(to.id))) { this.store.updateConversation(c.id, { queued: 1 }); return 'held'; }
+    const pol = this.policyOrDefault();
+    const rm = recipientMode(to.permission_mode, pol.delivery.allow_bypass_sessions);
+    if (rm.hold) return 'held';
+    if (!rm.ok) {
+      this.memberDeclined(c, to.id, 'unsafe');
+      void this.popup('unsafe', 'agentbridge refused a conversation', `${address(to)} runs in bypassPermissions mode and cannot accept conversations.`);
+      return 'refused';
+    }
+    const from = this.store.participant(c.initiator_id)!;
+    const others = this.store.members(c.id).filter((m) => m.role === 'member' && m.participant_id !== to.id && (m.state === 'invited' || m.state === 'joined'))
+      .map((m) => this.store.participant(m.participant_id)).filter((x): x is ParticipantRow => !!x).sort(byAddress);
+    const peer = this.peerLabel(others, from);
+    const appr = this.approvals.issue({ kind: 'accept', participant_id: to.id, epoch: this.epochOf(to.id), peer, topic: c.topic, turn_limit: c.turn_limit, context: { kind: 'accept', conversation_id: c.id }, startTimer: false });
+    this.event('info', 'approval_issued', { approval_id: appr.facts.approval_id, kind: 'accept', peer, conversation_id: c.id }, to.id, c.id);
+    const now = this.clock.now();
+    this.store.updateConversation(c.id, { invite_issued_at: c.invite_issued_at ?? now, queued: 0, updated_at: now });
+    const notice = N.inviteNotice({ facts: appr.facts, conversationId: c.id, autoModeWarning: to.permission_mode === 'auto', dontAsk: !canConfirm(to.permission_mode), codex: to.agent === 'codex', group: { inviter: address(from), others: others.map(address), ...(c.origin === 'relay' ? { remotePauseAfter: pol.limits.group_pause_after } : {}) } });
+    const d = this.pipeline.enqueue({
+      participant_id: to.id, conversation_id: c.id, message_ids: [],
+      item: { conversation: this.header(this.store.conversation(c.id)!, to.id), messages: [], notices: [notice], reply_to: null },
+      expires_at: now + pol.queue.expiry_ms,
+    });
+    this.inviteDeliveries.set(d.id, appr.facts.approval_id);
+    void this.pipeline.kick(to.id);
+    return 'issued';
+  }
+
+  private async groupMemberAccepted(c: ConversationRow, pid: string, via: ApprovalVia): Promise<ToolResult> {
+    this.store.updateMember(c.id, pid, { state: 'joined', approved_via: via, joined_at: this.clock.now() });
+    this.event('info', 'member_joined', {}, pid, c.id);
+    const started = await this.startGroupIfReady(this.store.conversation(c.id)!, true);
+    return started ?? { status: 'awaiting_local_approval', conversation_id: c.id, hint: 'you joined; the group starts when every invited member has answered' };
+  }
+
+  /** An invited member does not join (declined, its invitation expired, or its mode is unsafe). */
+  private memberDeclined(c: ConversationRow, pid: string, why: 'declined' | 'expired' | 'unsafe'): void {
+    const m = this.store.member(c.id, pid);
+    if (!m || m.state !== 'invited') return;
+    this.store.updateMember(c.id, pid, { state: 'declined' });
+    const a = this.groupInviteApproval(c.id, pid);
+    if (a) { this.approvals.resolve(a.facts.approval_id, 'cancelled'); this.event('info', 'approval_resolved', { approval_id: a.facts.approval_id, state: 'cancelled', why }, pid, c.id); }
+    for (const d of this.store.deliveriesOf(c.id)) {
+      if (d.participant_id !== pid || !['accepted', 'queued', 'held_by_host'].includes(d.state) || this.pipeline.isInFlight(d.id)) continue;
+      this.inviteDeliveries.delete(d.id); this.pipeline.drop(d.id);
+    }
+    this.event('info', 'member_declined', { why }, pid, c.id);
+    void this.startGroupIfReady(this.store.conversation(c.id)!, false);
+  }
+
+  /**
+   * AP4: once no member is still invited, the group starts with whoever joined (the initiator hears who didn't), or
+   * ends when nobody did. Returns the first message's delivery result when it started.
+   */
+  private async startGroupIfReady(c0: ConversationRow, wait: boolean): Promise<ToolResult | null> {
+    const c = this.store.conversation(c0.id);
+    if (!c || c.state !== 'pending') return null;
+    const ms = this.store.members(c.id).filter((m) => m.role === 'member');
+    if (ms.some((m) => m.state === 'invited')) return null;
+    const name = (m: MemberRow): string => { const x = this.store.participant(m.participant_id); return x ? address(x) : 'unknown:unknown'; };
+    const joined = ms.filter((m) => m.state === 'joined'); const declined = ms.filter((m) => m.state !== 'joined');
+    if (!joined.length) { this.endConversation(c, 'declined', null, { initiatorNotice: N.groupDeclinedNotice(declined.map(name)) }); return null; }
+    const init = this.store.participant(c.initiator_id)!;
+    const all = [address(init), ...joined.map(name)];
+    for (const m of joined) this.addRideAlong(c.id, m.participant_id, N.groupWelcomeNotice(address(init), all, m.approved_via === 'allow_rule'));
+    this.notify(init.id, c, N.groupStartedNotice(joined.map(name), declined.map(name)));
+    this.event('info', 'group_started', { joined: joined.length, declined: declined.length }, init.id, c.id);
+    return this.activate(c, wait);
+  }
+
+  /** A member leaves (its end, or it is gone). The last member leaving ends the group. Returns the end summary if it ended. */
+  private memberLeave(c: ConversationRow, pid: string, why: 'left' | 'gone'): OutboundNotice | null {
+    const now = this.clock.now();
+    this.store.updateMember(c.id, pid, { state: 'left', left_at: now });
+    // nothing more reaches it: drop what still waits for it in this conversation
+    for (const d of this.store.pendingDeliveries(pid)) if (d.conversation_id === c.id && !this.pipeline.isInFlight(d.id)) this.pipeline.drop(d.id);
+    for (const a of this.approvals.all()) if (a.participant_id === pid && a.context.kind !== 'start' && a.context.conversation_id === c.id) { this.approvals.resolve(a.facts.approval_id, 'cancelled'); this.event('info', 'approval_resolved', { approval_id: a.facts.approval_id, state: 'cancelled', why: 'left' }, pid, c.id); }
+    this.clearGrokAwaiting(c.id, pid); this.clearGroupWait(c.id, pid);
+    this.event('info', 'member_left', { why }, pid, c.id);
+    const rest = this.joinedMembers(c);
+    if (!rest.some((x) => x.id !== c.initiator_id)) return this.endConversation(c, why === 'gone' ? 'participant_gone' : 'ended_by_participant', pid);
+    const who = this.store.participant(pid);
+    const conv = this.store.conversation(c.id)!;
+    for (const r of rest) this.notify(r.id, conv, N.memberLeftNotice(who ? address(who) : 'a member', why));
+    this.endAtLimitIfDone(conv);
+    return null;
+  }
+
+  /** A participant is gone (`remove`, transcript deleted): a group member leaves; an initiator ends its conversations. */
+  private participantGoneFrom(c: ConversationRow, pid: string): void {
+    if (!isGroup(c) || c.initiator_id === pid) { this.endConversation(c, 'participant_gone', null); return; }
+    const m = this.store.member(c.id, pid);
+    if (m?.state === 'joined') this.memberLeave(c, pid, 'gone');
+    else if (m?.state === 'invited') this.memberDeclined(c, pid, 'declined');
+  }
+
+  private endGroup(ended: ConversationRow, c: ConversationRow, reason: EndReason, by: string | null, wasPending: boolean, shown: ReadonlySet<string>, opts: { initiatorNotice?: OutboundNotice }): OutboundNotice | null {
+    const init = this.store.participant(c.initiator_id)!;
+    const ms = this.store.members(c.id);
+    const name = (pid: string): string => { const x = this.store.participant(pid); return x ? address(x) : 'unknown:unknown'; };
+    if (wasPending) {
+      for (const m of ms) if (m.state === 'invited') this.store.updateMember(c.id, m.participant_id, { state: 'declined' });
+      const invited = ms.filter((m) => m.role === 'member' && m.state !== 'joined').map((m) => name(m.participant_id));
+      const n = opts.initiatorNotice ?? (reason === 'invite_expired' || reason === 'approval_expired' ? N.inviteExpiredForInitiator(invited.join(', ')) : reason === 'declined' ? N.groupDeclinedNotice(invited) : null);
+      if (n && by !== init.id) this.notify(init.id, ended, n);
+      // members who saw the invitation hear that it was withdrawn
+      if (by === init.id) for (const pid of shown) this.notify(pid, ended, N.declinedNotice(address(init), 'withdrawn'));
+      return null;
+    }
+    const took = ms.filter((m) => m.state === 'joined' || m.state === 'left');
+    const last = took.map((m) => this.store.db.get<MessageRow>("SELECT * FROM messages WHERE conversation_id = ? AND from_id = ? AND kind = 'message' AND status NOT IN ('failed','expired') ORDER BY seq DESC LIMIT 1", c.id, m.participant_id))
+      .filter((m): m is MessageRow => !!m).map((m) => ({ from: name(m.from_id), body: m.body }));
+    const summary = N.endSummaryNotice({ conversationId: c.id, participants: took.map((m) => name(m.participant_id)), topic: c.topic, turnsUsed: ended.turn_count, turnLimit: c.turn_limit, durationMs: ended.ended_at! - c.created_at, reason, last });
+    for (const m of ms) if (m.state === 'joined' && m.participant_id !== by) this.notify(m.participant_id, ended, { ...summary, id: ulid() });
+    return summary;
+  }
+
+  /** The last turn's message is delivered (a group: to every member still in it), so the conversation ends (§6.5). */
+  private endAtLimitIfDone(conv0: ConversationRow, settledIds?: readonly string[]): void {
+    const conv = this.store.conversation(conv0.id);
+    if (!conv || conv.state !== 'active' || conv.turn_count < conv.turn_limit) return;
+    const max = this.maxTurn(conv.id);
+    if (!isGroup(conv)) {
+      if (settledIds?.some((id) => this.store.message(id)?.turn === max)) this.endConversation(conv, 'turn_limit', null);
+      return;
+    }
+    const last = this.store.db.get<MessageRow>("SELECT * FROM messages WHERE conversation_id = ? AND kind = 'message' AND turn = ?", conv.id, max);
+    if (!last || (last.status !== 'handed_off' && last.status !== 'delivered')) return;
+    const waiting = this.store.pendingDeliveries().some((d) => d.conversation_id === conv.id && (JSON.parse(d.message_ids) as string[]).includes(last.id));
+    if (!waiting) this.endConversation(conv, 'turn_limit', null);
+  }
+
+  // ---------- L3 loop guard (§6.7): K messages in a row without the chair pause the group ----------
+
+  /**
+   * Whose message resumes a paused group: the initiator of a group a local session started (R3). A Grok-started
+   * group has no chair: a remote agent must not keep a loop going on its own (design §7.3), so nothing an agent sends
+   * resumes it; only the user continues it on the Mac (M3, resumeGroup: Touch ID, never an agent tool or relay call).
+   */
+  private chairOf(c: ConversationRow): string | null { return c.origin === 'relay' ? null : c.initiator_id; }
+
+  /**
+   * Where the current count starts: the chair's last message before `beforeSeq`; without a chair, where the user last
+   * continued the group (M3, `resumed_seq`), or else the first message.
+   */
+  private pauseFrom(c: ConversationRow, chair: string | null, beforeSeq = Number.MAX_SAFE_INTEGER): number {
+    if (chair === null) {
+      if (c.resumed_seq != null && c.resumed_seq < beforeSeq) return c.resumed_seq;
+      return this.store.message(c.first_message_id ?? '')?.seq ?? 1;
+    }
+    return this.store.db.get<{ s: number | null }>("SELECT max(seq) AS s FROM messages WHERE conversation_id = ? AND kind = 'message' AND from_id = ? AND seq < ?", c.id, chair, beforeSeq)?.s ?? 0;
+  }
+
+  /** Messages (not failed) counted towards the pause, oldest first: everyone's but the chair's, since the count started. */
+  private sinceChair(c: ConversationRow): MessageRow[] {
+    const chair = this.chairOf(c);
+    return this.store.db.all<MessageRow>("SELECT * FROM messages WHERE conversation_id = ? AND kind = 'message' AND from_id != ? AND seq > ? AND status NOT IN ('failed','expired') ORDER BY seq", c.id, chair ?? '', this.pauseFrom(c, chair));
+  }
+  /**
+   * Is this message held? It is when K or more counted messages came before it, and the chair hasn't written since
+   * (its next message resumes the group, R3). Stateless: recomputed from the messages, so a restart keeps the pause.
+   * In a Grok-started group every message counts, the Grok initiator's included, and only the user's resume (M3)
+   * releases what was held: every message up to `resumed_seq`.
+   */
+  private loopHeld(c: ConversationRow, m: MessageRow): boolean {
+    if (!isGroup(c) || m.kind !== 'message') return false;
+    const chair = this.chairOf(c);
+    if (m.from_id === chair || m.id === c.first_message_id) return false;
+    if (chair === null && c.resumed_seq != null && m.seq <= c.resumed_seq) return false;
+    const db = this.store.db;
+    if (chair !== null && db.get("SELECT 1 AS x FROM messages WHERE conversation_id = ? AND kind = 'message' AND from_id = ? AND seq > ?", c.id, chair, m.seq)) return false;
+    const before = this.pauseFrom(c, chair, m.seq);
+    const n = db.get<{ n: number }>("SELECT count(*) AS n FROM messages WHERE conversation_id = ? AND kind = 'message' AND from_id != ? AND seq > ? AND seq < ? AND status NOT IN ('failed','expired')", c.id, chair ?? '', before, m.seq)!.n;
+    return n >= this.policyOrDefault().limits.group_pause_after;
+  }
+  private loopGuardHintFor(c: ConversationRow): string {
+    const chair = this.chairOf(c); const p = chair ? this.store.participant(chair) : undefined;
+    return N.loopGuardHint(chair === null ? null : p ? address(p) : 'the initiator');
+  }
+
+  /** Has this bot already replied to that message? (Groups: anyone may answer, so one message can have many replies.) */
+  private repliedBy(messageId: string, pid: string): boolean {
+    return !!this.store.db.get("SELECT 1 AS x FROM messages WHERE in_reply_to = ? AND from_id = ? AND kind = 'message' AND status NOT IN ('failed','expired')", messageId, pid);
+  }
+
+  /** T3: every member may send; the message goes to every other member who joined. One shared turn limit. */
+  private async sendGroup(p: ParticipantRow, c: ConversationRow, a: z.infer<(typeof toolParams)['tool.bridge_send']>, key: string | null): Promise<ToolResult> {
+    const mem = this.store.member(c.id, p.id);
+    if (!mem || mem.state === 'declined' || mem.state === 'invited') return fail('not_participant', mem?.state === 'invited' ? { hint: 'accept the invitation first' } : {});
+    if (mem.state === 'left') return fail('conversation_ended', { conversation_id: c.id, hint: 'you left this group conversation' });
+    const body = this.escapeOwnNonce(p, sanitizeBody(a.body));
+    let dedupKey: string | null = null; let peerSeq = 0;
+    if (p.agent === 'grok' && !key) {
+      peerSeq = this.store.db.get<{ s: number | null }>('SELECT max(seq) AS s FROM messages WHERE conversation_id = ? AND from_id != ?', c.id, p.id)?.s ?? 0;
+      dedupKey = `${p.id}|${c.id}|${createHash('sha256').update(body).digest('hex')}`;
+      const hit = this.dedup.get(dedupKey);
+      if (hit && this.clock.now() - hit.at <= LIMITS.grokDedupWindowMs && hit.peerSeq === peerSeq) return hit.result;
+    }
+    const can = canSend(c);
+    if (!can.ok) return fail(can.reason, { conversation_id: c.id, ...(can.reason === 'invalid_message' ? { hint: 'the group has not started yet' } : {}) });
+    let target: MessageRow | undefined;
+    if (p.agent === 'grok') {
+      // one Grok reply per message it was delivered (§6.5), per bot
+      target = a.in_reply_to ? this.store.message(a.in_reply_to)
+        : this.store.db.all<MessageRow>("SELECT * FROM messages WHERE conversation_id = ? AND from_id != ? AND kind = 'message' ORDER BY seq DESC LIMIT 20", c.id, p.id).find((m) => this.postedTo(m, p.id));
+      if (!target || target.conversation_id !== c.id || target.from_id === p.id || !this.postedTo(target, p.id) || this.repliedBy(target.id, p.id)) {
+        return fail('duplicate_reply', { conversation_id: c.id, hint: 'you already replied to that message; wait for the next delivery' });
+      }
+    } else if (a.in_reply_to) {
+      const r = this.store.message(a.in_reply_to);
+      if (!r || r.conversation_id !== c.id) return fail('invalid_message', { hint: 'in_reply_to is not a message in this conversation' });
+    }
+    const K = this.policyOrDefault().limits.group_pause_after;
+    const init = this.store.participant(c.initiator_id)!;
+    const chair = this.chairOf(c);
+    const since = p.id === chair ? [] : this.sinceChair(c);
+    const held = since.length >= K;
+    if (held) {
+      // paused: one held message per member, and the last turn stays free for the chair to resume (or end)
+      const until = chair === null ? 'if the user continues the group on their computer' : `when ${address(init)} writes again`;
+      if (since.slice(K).some((m) => m.from_id === p.id)) return fail('rate_limited', { conversation_id: c.id, hint: `the group is paused and you already have a message waiting; it is delivered ${until}` });
+      if (c.turn_count + 1 >= c.turn_limit) return fail('turn_limit', { conversation_id: c.id, hint: chair === null ? 'the group is paused; its last turn is kept for when the user continues it' : `the group is paused; its last turn is kept for ${address(init)}` });
+    }
+    const now = this.clock.now();
+    const { turn: count, reachesLimit } = nextTurn(c);
+    const turn = this.maxTurn(c.id) + 1;
+    const m: MessageRow = {
+      id: ulid(now), conversation_id: c.id, seq: 0, turn, from_id: p.id, to_id: null, kind: 'message', body, in_reply_to: a.in_reply_to ?? target?.id ?? null,
+      reply_expected: a.reply_expected === false ? 0 : 1, notice_code: null, notice_severity: null, status: 'accepted', reason: null, replied_by: null, created_at: now,
+    };
+    this.store.tx(() => {
+      m.seq = this.store.nextSeq(c.id);
+      this.store.insertMessage(m);
+      this.store.updateConversation(c.id, { turn_count: count, updated_at: now });
+    });
+    if (p.agent === 'grok') { this.clearGrokAwaiting(c.id, p.id); this.clearGroupWait(c.id, p.id); }
+    this.event('info', 'message_accepted', { turn, count, seq: m.seq, reaches_limit: reachesLimit, ...(held ? { held: 'loop_guard' } : {}) }, p.id, c.id);
+    if (p.id === chair) void this.pipeline.kick(p.id); // R3: the initiator's message releases what was held for it too
+    const res = await this.deliverGroupMessage(this.store.conversation(c.id)!, m, true);
+    // the K-th counted message in a row: the group pauses from here
+    if (!held && p.id !== chair && since.length + 1 === K) this.groupPaused(this.store.conversation(c.id)!, K);
+    const out: ToolResult = { ...res, conversation_id: c.id, message_id: m.id };
+    if (dedupKey) this.dedup.set(dedupKey, { at: now, peerSeq, result: out });
+    return out;
+  }
+
+  /**
+   * The group just paused (L3). A local initiator hears it once and asks its user (U2). A Grok-started group has no
+   * agent that may resume it: every member hears it, and the user gets a desktop notification that stays listed in
+   * `agentbridge status` until seen, and a "Needs you" row with Continue in the menu bar. It stays paused until the user
+   * continues it (M3, resumeGroup) or it is ended.
+   */
+  private groupPaused(c: ConversationRow, k: number): void {
+    const init = this.store.participant(c.initiator_id)!;
+    const members = this.joinedMembers(c);
+    if (this.chairOf(c) !== null) {
+      this.notify(init.id, c, N.groupPausedNotice(k, members.filter((x) => x.id !== init.id).map(address)));
+    } else {
+      for (const x of members) this.notify(x.id, c, N.groupPausedForUserNotice(k, members.map(address)));
+      // the menu-bar panel posts its own notification, which opens the dropdown when clicked; this banner is for when it
+      // can't (not running, or notifications off for AgentBridge). Either way the popup is kept for the next status.
+      const text = `A group ${address(init)} started paused after ${k} messages in a row: ${members.map(address).join(', ')}. Its messages are held. Continue it from AgentBridge in the menu bar (Touch ID) or run: agentbridge resume ${c.id}. To stop it: agentbridge end ${c.id}`;
+      if (this.panelNotifies()) this.keepPopup('group_paused', 'agentbridge: group paused', text);
+      else void this.popup('group_paused', 'agentbridge: group paused', text);
+    }
+    this.event('warning', 'group_paused', { after: k, ...(this.chairOf(c) === null ? { by_user_only: true } : {}) }, init.id, c.id);
+  }
+
+  /** Messages the loop guard holds in this group right now, oldest first (none when it isn't paused). */
+  private loopHeldMessages(c: ConversationRow): MessageRow[] {
+    if (!isGroup(c) || c.state !== 'active') return [];
+    return this.sinceChair(c).slice(this.policyOrDefault().limits.group_pause_after);
+  }
+
+  /**
+   * Groups the loop guard has paused, for the status (§6.7): `by_user_only` marks a Grok-started one, which only the
+   * user can continue (M3). Metadata only, never message text.
+   */
+  pausedGroups(): Array<{ conversation_id: string; initiator: string; members: string[]; paused_after: number; held: number; paused_at: string | null; by_user_only: boolean }> {
+    const K = this.policyOrDefault().limits.group_pause_after;
+    const out: ReturnType<Engine['pausedGroups']> = [];
+    for (const c of this.store.conversations('active')) {
+      if (!isGroup(c)) continue;
+      const since = this.sinceChair(c);
+      if (since.length < K) continue;
+      const init = this.store.participant(c.initiator_id);
+      out.push({
+        conversation_id: c.id, initiator: init ? address(init) : '?', members: this.joinedMembers(c).map(address), paused_after: K,
+        held: since.length - K, paused_at: new Date(since[K - 1]!.created_at).toISOString(), by_user_only: this.chairOf(c) === null,
+      });
+    }
+    return out;
+  }
+
+  /**
+   * M3 (§6.7, design §7.3): the user continues a paused Grok-started group, from the AgentBridge menu bar or with
+   * `agentbridge resume <id>`. The caller has already run the user-presence check (Touch ID, §9.2): no agent tool and no
+   * relay call reaches this. Held messages go out in order, each member's first held delivery carrying a
+   * `group_resumed` notice, and the loop guard counts again from here (`resumed_seq`, kept across restarts).
+   */
+  resumeGroup(id: string, via: Extract<ApprovalVia, 'cli' | 'menu_bar'>): ToolResult {
+    if (!this.policyOk()) return fail('policy_tampered');
+    const c = this.store.conversation(id);
+    if (!c) return fail('unknown_conversation');
+    if (c.state === 'ended') return fail('conversation_ended', { conversation_id: id });
+    if (!isGroup(c) || c.state !== 'active') return fail('invalid_message', { conversation_id: id, hint: 'only an active group conversation can be continued' });
+    const chair = this.chairOf(c);
+    if (chair !== null) {
+      const p = this.store.participant(chair);
+      return fail('not_allowed', { conversation_id: id, hint: `${p ? address(p) : 'its initiator'} started this group: it resumes when its initiator writes again` });
+    }
+    const K = this.policyOrDefault().limits.group_pause_after;
+    if (this.sinceChair(c).length < K) return fail('invalid_message', { conversation_id: id, hint: 'this group is not paused' });
+    const held = this.loopHeldMessages(c);
+    const heldIds = new Set(held.map((m) => m.id));
+    const now = this.clock.now();
+    // deliveries of held messages not yet handed over, per recipient, oldest first (computed before the release)
+    const waiting = this.store.deliveriesOf(c.id)
+      .filter((d) => ['accepted', 'queued', 'held_by_host'].includes(d.state) && !this.pipeline.isInFlight(d.id) && (JSON.parse(d.message_ids) as string[]).some((x) => heldIds.has(x)))
+      .sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+    const last = this.store.db.get<{ s: number | null }>('SELECT max(seq) AS s FROM messages WHERE conversation_id = ?', c.id)?.s ?? 0;
+    this.store.updateConversation(c.id, { resumed_seq: last, updated_at: now });
+    const conv = this.store.conversation(c.id)!;
+    const notice = N.groupResumedNotice(K, held.length);
+    const members = this.joinedMembers(conv);
+    for (const x of members) {
+      const d = waiting.find((w) => w.participant_id === x.id);
+      if (!d) { this.notify(x.id, conv, notice); continue; }
+      // with the released messages, not in a separate delivery (a Grok member would spend a run on it)
+      const item = JSON.parse(d.item) as OutboundItem;
+      item.notices.unshift(notice);
+      this.store.updateDelivery(d.id, { item: JSON.stringify(item), updated_at: now });
+      this.event('info', `notice:${notice.code}`, {}, x.id, c.id);
+    }
+    this.event('info', 'group_resumed', { via, held: held.length, after: K, resumed_seq: last }, null, c.id);
+    // provenance for the panel (who continued it and how), like the approvals of the conversation (§7)
+    this.event('info', 'conversation_approved', { kind: 'resume', via }, null, c.id);
+    for (const x of members) void this.pipeline.kick(x.id);
+    return { status: 'delivered', conversation_id: id, data: { released: held.length, paused_after: K } };
+  }
+
+  /** One delivery per member who joined (not the sender); waits for all of them up to deliveryWaitMs. */
+  private async deliverGroupMessage(c: ConversationRow, m: MessageRow, wait: boolean): Promise<ToolResult> {
+    const from = this.store.participant(m.from_id)!;
+    const om: OutboundMessage = { message_id: m.id, seq: m.seq, ...(m.turn !== null ? { turn: m.turn } : {}), from_address: address(from), body: m.body, ...(m.in_reply_to ? { in_reply_to: m.in_reply_to } : {}), created_at: new Date(m.created_at).toISOString() };
+    const held = this.loopHeld(c, m);
+    const recips = this.joinedMembers(c).filter((x) => x.id !== m.from_id);
+    const ds = recips.map((to) => this.enqueueFor(to, c, { messages: [om], notices: this.takeRideAlong(c.id, to.id), reply_to: m.reply_expected ? m.id : null }, [m.id], { noMerge: held }));
+    if (!wait || ds.length === 0) { for (const r of recips) void this.pipeline.kick(r.id); return { status: 'queued' }; }
+    for (const d of ds) this.syncWaits.add(d.id);
+    let rows: Array<DeliveryRow | undefined>;
+    try {
+      const ps = ds.map((d) => this.pipeline.waitFor(d.id, this.deliveryWaitMs));
+      for (const r of recips) void this.pipeline.kick(r.id);
+      rows = await Promise.all(ps);
+    } finally { for (const d of ds) this.syncWaits.delete(d.id); }
+    // a member who left while the send waited has no delivery any more: it is skipped, not an error
+    const results = rows.flatMap((r, i) => (r ? [{ to: recips[i]!, r: this.statusOf(r, recips[i]!) }] : []));
+    if (!results.length) return { status: 'queued', hint: 'no member is left to deliver to' };
+    const ok = results.filter((x) => x.r.status === 'delivered' || x.r.status === 'handed_off');
+    const others = results.filter((x) => !ok.includes(x)).map((x) => `${address(x.to)}: ${x.r.status}${x.r.reason ? ` (${x.r.reason})` : ''}`);
+    if (ok.length) return { status: ok.some((x) => x.r.status === 'delivered') ? 'delivered' : 'handed_off', ...(others.length ? { hint: `not yet delivered to ${others.join('; ')}` } : {}) };
+    if (held) return { status: 'queued', hint: this.loopGuardHintFor(c) };
+    if (results.every((x) => x.r.status === 'failed')) return { status: 'failed', reason: results[0]!.r.reason ?? 'host_refused', hint: others.join('; ').slice(0, 300) };
+    return { status: 'queued', hint: others.join('; ').slice(0, 300) };
+  }
+
+  /** A group delivery failed or expired: the turn is given back only when no member got the message. */
+  private groupDeliveryFailed(conv: ConversationRow, d: DeliveryRow, msgs: MessageRow[], to: ParticipantRow, s: Settled, sync: boolean): void {
+    const fs = s as { state: 'failed'; reason: Reason; hint?: string } | { state: 'expired'; reason?: undefined; hint?: undefined };
+    let refund = 0;
+    for (const m of msgs) {
+      const all = this.store.deliveriesOf(conv.id).filter((x) => (JSON.parse(x.message_ids) as string[]).includes(m.id));
+      if (all.every((x) => FINAL_FAILED.has(x.state))) {
+        this.store.updateMessage(m.id, { status: s.state === 'expired' ? 'expired' : 'failed', reason: fs.state === 'failed' ? fs.reason : 'queue_expired' });
+        if (m.turn !== null) refund++;
+      }
+    }
+    const cur = this.store.conversation(conv.id)!;
+    if (cur.state === 'active' && refund > 0) this.store.updateConversation(cur.id, { turn_count: Math.max(0, cur.turn_count - refund) });
+    for (const sender of new Set(msgs.map((m) => m.from_id))) {
+      if (s.state === 'expired') this.notify(sender, cur, N.queueExpiredNotice(address(to), msgs.filter((m) => m.from_id === sender).length));
+      else if (!sync) this.notify(sender, cur, N.deliveryFailedNotice(address(to), fs.reason ?? 'host_refused', fs.hint, true));
+    }
+    if (fs.reason === 'recipient_unsafe_mode') void this.popup('unsafe', 'agentbridge refused a delivery', `${address(to)} runs in bypassPermissions mode and cannot receive messages.`);
+    void d;
+    this.endAtLimitIfDone(cur);
   }
 
   // =====================================================================================================
@@ -1128,11 +1752,26 @@ export class Engine {
     if (!t.ok) return null;
     const now = this.clock.now();
     const wasPending = c.state === 'pending';
+    // L3 (§6.7): messages the loop guard still holds can never go out once the group ends: withdraw them, so nothing
+    // waits in the queue until its expiry, and no turn is counted for them
+    const loopHeldIds = isGroup(c) ? this.store.db.all<MessageRow>("SELECT * FROM messages WHERE conversation_id = ? AND kind = 'message' AND status NOT IN ('handed_off','delivered','failed','expired')", c.id).filter((m) => this.loopHeld(c, m)).map((m) => m.id) : [];
+    // group members who were shown an invitation (they hear of a withdrawal)
+    const shown = new Set(this.approvals.all().filter((a) => a.context.kind === 'accept' && a.context.conversation_id === c.id).map((a) => a.participant_id));
     this.store.updateConversation(c.id, { state: 'ended', end_reason: reason, ended_at: now, updated_at: now, waiting_on: null, waiting_since: null, queued: 0 });
-    this.clearConvTimers(c.id); this.clearGrokAwaiting(c.id);
+    if (wasPending && !isGroup(c) && this.store.member(c.id, c.invitee_id)?.state === 'invited') this.store.updateMember(c.id, c.invitee_id, { state: 'declined' });
+    this.clearConvTimers(c.id); this.clearGrokAwaiting(c.id); this.clearGroupWait(c.id);
+    if (loopHeldIds.length) {
+      for (const d of this.store.deliveriesOf(c.id)) {
+        if (!['accepted', 'queued', 'held_by_host'].includes(d.state) || this.pipeline.isInFlight(d.id)) continue;
+        if ((JSON.parse(d.message_ids) as string[]).some((id) => loopHeldIds.includes(id))) this.pipeline.drop(d.id);
+      }
+      for (const id of loopHeldIds) this.store.updateMessage(id, { status: 'failed', reason: 'conversation_ended' });
+      this.store.updateConversation(c.id, { turn_count: Math.max(0, this.store.conversation(c.id)!.turn_count - loopHeldIds.length) });
+    }
     for (const a of this.approvals.all()) if (a.context.kind !== 'start' && a.context.conversation_id === c.id) { this.approvals.resolve(a.facts.approval_id, 'cancelled'); this.event('info', 'approval_resolved', { approval_id: a.facts.approval_id, state: 'cancelled' }, a.participant_id); }
     this.event('info', 'conversation_ended', { reason, by }, by, c.id);
     const ended = this.store.conversation(c.id)!;
+    if (isGroup(c)) return this.endGroup(ended, c, reason, by, wasPending, shown, opts);
     const init = this.store.participant(c.initiator_id)!; const inv = this.store.participant(c.invitee_id)!;
     if (wasPending) {
       // pending: tell the initiator (the invitee only knew of an invite)
@@ -1147,13 +1786,14 @@ export class Engine {
     }
     const last = [init, inv].map((x) => this.store.db.get<MessageRow>("SELECT * FROM messages WHERE conversation_id = ? AND from_id = ? AND kind = 'message' AND status NOT IN ('failed','expired') ORDER BY seq DESC LIMIT 1", c.id, x.id))
       .filter((m): m is MessageRow => !!m).map((m) => ({ from: m.from_id === init.id ? address(init) : address(inv), body: m.body }));
-    const summary = N.endSummaryNotice({ conversationId: c.id, a: address(init), b: address(inv), topic: c.topic, turnsUsed: ended.turn_count, turnLimit: c.turn_limit, durationMs: now - c.created_at, reason, last });
+    const summary = N.endSummaryNotice({ conversationId: c.id, participants: [address(init), address(inv)], topic: c.topic, turnsUsed: ended.turn_count, turnLimit: c.turn_limit, durationMs: now - c.created_at, reason, last });
     for (const pid of [init.id, inv.id]) if (pid !== by) this.notify(pid, ended, { ...summary, id: ulid() });
     return summary;
   }
 
   /** For a Grok recipient the clock (25-min hint, 1 h notice, §6.5) starts at hand-off to its webhook, not at acceptance. */
   private setWaiting(c: ConversationRow, recipientId: string): void {
+    if (isGroup(c)) return; // a group has no single waiting_on: Grok members get per-bot timers at hand-off (armGroupWait)
     const now = this.clock.now();
     const grok = this.store.participant(recipientId)?.agent === 'grok';
     this.store.updateConversation(c.id, { waiting_on: recipientId, waiting_since: grok ? null : now, waiting_notified: 0, grok_hint_sent: 0 });
@@ -1193,12 +1833,48 @@ export class Engine {
     this.convTimers.set(c.id, timers);
   }
 
-  private clearGrokAwaiting(convId: string): void {
-    const g = this.grokAwaiting.get(convId);
-    if (!g) return;
-    this.clock.clearTimeout(g.timer); this.grokAwaiting.delete(convId);
-    const c = this.store.conversation(convId);
-    if (c) { const grok = [c.initiator_id, c.invitee_id].find((id) => this.store.participant(id)?.agent === 'grok'); if (grok) void this.pipeline.kick(grok); }
+  /**
+   * Groups (§6.7): a Grok member was handed a message that expects a reply. Its sender gets the 25-min hint and the
+   * no-reply notice for that bot, as in a two-agent conversation, unless the bot posts first. Local members are not
+   * timed: anyone may answer in a group, and a local session's silence is visible to its own user. The timers live in
+   * memory only; after a restart a bot that still owes a reply is not chased (the next hand-off arms them again).
+   */
+  private armGroupWait(c: ConversationRow, bot: ParticipantRow, replyTo: string): void {
+    const senderId = this.store.message(replyTo)?.from_id;
+    if (!senderId || senderId === bot.id || this.store.member(c.id, senderId)?.state !== 'joined') return;
+    const key = `${c.id}|${bot.id}`;
+    this.clearGroupWait(c.id, bot.id);
+    const notifyMs = this.policyOrDefault().limits.inactivity_notice_ms;
+    const live = (): ConversationRow | null => {
+      const cur = this.store.conversation(c.id);
+      return cur && cur.state === 'active' && this.store.member(c.id, bot.id)?.state === 'joined' && this.store.member(c.id, senderId)?.state === 'joined' ? cur : null;
+    };
+    const timers = [
+      this.clock.setTimeout(() => { const cur = live(); if (cur) this.notify(senderId, cur, N.grokWaitingHint(address(bot))); }, LIMITS.grokNoReplyHintMs),
+      this.clock.setTimeout(() => {
+        this.groupWaitTimers.delete(key);
+        const cur = live(); if (cur) this.notify(senderId, cur, N.noReplyNotice(address(bot), Math.round(notifyMs / 60_000)), { popupIfClosed: true });
+      }, notifyMs),
+    ];
+    this.groupWaitTimers.set(key, timers);
+  }
+  private clearGroupWait(convId: string, botId?: string): void {
+    for (const [k, ts] of this.groupWaitTimers) {
+      const [cid, pid] = k.split('|') as [string, string];
+      if (cid !== convId || (botId !== undefined && pid !== botId)) continue;
+      for (const t of ts) this.clock.clearTimeout(t);
+      this.groupWaitTimers.delete(k);
+    }
+  }
+
+  /** Stop waiting for a bot's reply (one bot, or every bot of the conversation) and send it what was held. */
+  private clearGrokAwaiting(convId: string, botId?: string): void {
+    for (const [k, g] of this.grokAwaiting) {
+      const [cid, pid] = k.split('|') as [string, string];
+      if (cid !== convId || (botId !== undefined && pid !== botId)) continue;
+      this.clock.clearTimeout(g.timer); this.grokAwaiting.delete(k);
+      void this.pipeline.kick(pid);
+    }
   }
 
   private addRideAlong(convId: string, pid: string, n: OutboundNotice): void {
@@ -1211,7 +1887,7 @@ export class Engine {
   /** A held Grok write (§13.3) that the bridge rejected: Grok learns it from a notice-only delivery. */
   heldRejected(botParticipantId: string, method: string, conversationId: string | null, reason: Reason, hint?: string): void {
     const c = conversationId ? this.store.conversation(conversationId) ?? null : null;
-    this.notify(botParticipantId, c && (c.initiator_id === botParticipantId || c.invitee_id === botParticipantId) ? c : null, N.heldRejectedNotice(method, reason, hint));
+    this.notify(botParticipantId, c && this.partOf(c, botParticipantId) ? c : null, N.heldRejectedNotice(method, reason, hint));
   }
 
   /** Send a notice to a participant (Claude: ab-notice post; Grok: notice-only delivery or a field in the next one). */
@@ -1266,6 +1942,21 @@ export class Engine {
     const id = this.store.insertEvent({ ts: this.clock.now(), level: 'info', type: `popup:${type}`, participant_id: null, conversation_id: null, data: JSON.stringify({ title, body }), popup: 1 });
     if (shown && !MUST_ACT_POPUPS.has(type)) this.store.markShown([id]);
   }
+  /** A must-act popup recorded for the next CLI status without a banner (another surface showed it: the menu-bar panel). */
+  private keepPopup(type: string, title: string, body: string): void {
+    this.store.insertEvent({ ts: this.clock.now(), level: 'info', type: `popup:${type}`, participant_id: null, conversation_id: null, data: JSON.stringify({ title, body }), popup: 1 });
+  }
+
+  /**
+   * The menu-bar panel (AgentBridge.app) is watching and may post notifications itself: its status stream said so in
+   * the last 15 s (`cli.status {watch, panel_notifies}`). Only decides whether the osascript banner would be a duplicate;
+   * a false claim just drops that banner (the popup stays listed for `agentbridge status`, and nothing is resumed).
+   */
+  private panelNotifies(): boolean { return this.panelNotifyAt !== null && this.clock.now() - this.panelNotifyAt <= 15_000; }
+  private panelNotifyAt: number | null = null;
+  /** `cli.status {watch: true, panel_notifies: true}`: the panel's stream is alive and AgentBridge may post notifications. */
+  notePanelNotifies(): void { this.panelNotifyAt = this.clock.now(); }
+
   private async popupOncePer(key: string, title: string, body: string): Promise<void> {
     if (this.popupOnce.has(key)) return; this.popupOnce.add(key); await this.popup(key.split(':')[0]!, title, body);
   }
@@ -1283,6 +1974,13 @@ export class Engine {
     if (!this.policyOk()) return { hold: 'policy', scope: 'participant', reason: 'policy_tampered' };
     if (p.state === 'gone') return { fail: 'recipient_gone' };
     const pol = this.policyOrDefault();
+    if (d.conversation_id && d.message_ids !== '[]') {
+      // L3 loop guard (§6.7): a member message sent after K in a row without the initiator waits until the initiator writes
+      const c = this.store.conversation(d.conversation_id);
+      if (c && isGroup(c) && (JSON.parse(d.message_ids) as string[]).some((id) => { const m = this.store.message(id); return !!m && this.loopHeld(c, m); })) {
+        return { hold: 'loop_guard', scope: 'item' };
+      }
+    }
     if (isLocal(p)) {
       if (p.inbound !== 'accept') return { hold: 'unreachable', scope: 'participant', reason: 'recipient_unreachable' };
       if (p.state !== 'live' || (isHost(p.agent) && !this.links.has(p.id))) return { hold: 'closed', scope: 'participant' };
@@ -1298,7 +1996,7 @@ export class Engine {
         const oldest = this.store.db.get<{ t: number }>("SELECT min(updated_at) AS t FROM deliveries WHERE participant_id = ? AND state IN ('handed_off','delivered') AND updated_at >= ?", p.id, now - 3600_000)?.t ?? now;
         return { hold: 'cap', scope: 'participant', recheckInMs: Math.max(1000, oldest + 3600_000 - now) };
       }
-      const aw = d.conversation_id ? this.grokAwaiting.get(d.conversation_id) : undefined;
+      const aw = d.conversation_id ? this.grokAwaiting.get(`${d.conversation_id}|${p.id}`) : undefined;
       if (aw && item.messages.length > 0) {
         const left = aw.since + LIMITS.grokSerializeAfterMs - now;
         if (left > 0) return { hold: 'serialized', scope: 'conversation', recheckInMs: left };
@@ -1319,23 +2017,26 @@ export class Engine {
     const conv = d.conversation_id ? this.store.conversation(d.conversation_id) : undefined;
     const approvalId = this.inviteDeliveries.get(d.id);
     const sync = this.syncWaits.has(d.id);
+    const group = !!conv && isGroup(conv);
     if (s.state === 'handed_off' || s.state === 'delivered') {
-      for (const m of msgs) this.store.updateMessage(m.id, { status: s.state });
+      // a group message is one row with one delivery per member: it reads as delivered once any member has it
+      for (const m of msgs) if (!group || ['accepted', 'queued'].includes(m.status) || s.state === 'delivered') this.store.updateMessage(m.id, { status: s.state });
       if (conv?.queued) this.store.updateConversation(conv.id, { queued: 0 });
       if (approvalId) { this.inviteDeliveries.delete(d.id); this.approvals.startTimer(approvalId); }
       const item = JSON.parse(d.item) as OutboundItem;
       // awaiting Grok's reply (§6.5), unless the run already replied before this settle was processed
-      if (to?.agent === 'grok' && conv && item.messages.length > 0 && item.reply_to && !this.store.message(item.reply_to)?.replied_by) {
+      const replied = (id: string): boolean => (group ? this.repliedBy(id, d.participant_id) : !!this.store.message(id)?.replied_by);
+      if (to?.agent === 'grok' && conv && item.messages.length > 0 && item.reply_to && !replied(item.reply_to)) {
         const cur = this.store.conversation(conv.id)!;
         if (cur.state === 'active' && cur.waiting_on === to.id) { this.store.updateConversation(conv.id, { waiting_since: this.clock.now() }); this.scheduleConvTimers(this.store.conversation(conv.id)!); }
-        this.clearGrokAwaitingTimerOnly(conv.id);
+        if (group && cur.state === 'active') this.armGroupWait(cur, to, item.reply_to);
+        const key = `${conv.id}|${to.id}`;
+        this.clearGrokAwaitingTimerOnly(key);
         const since = this.clock.now();
-        this.grokAwaiting.set(conv.id, { since, timer: this.clock.setTimeout(() => this.clearGrokAwaiting(conv.id), LIMITS.grokSerializeAfterMs) });
+        this.grokAwaiting.set(key, { since, timer: this.clock.setTimeout(() => this.clearGrokAwaiting(conv.id, to.id), LIMITS.grokSerializeAfterMs) });
       }
-      // The message that reaches the limit is delivered, then the conversation ends (§6.5).
-      if (conv && conv.state === 'active' && conv.turn_count >= conv.turn_limit && msgs.some((m) => m.turn !== null && m.turn === this.maxTurn(conv.id))) {
-        this.endConversation(conv, 'turn_limit', null);
-      }
+      // The message that reaches the limit is delivered, then the conversation ends (§6.5). A group waits until every member has it.
+      if (conv) this.endAtLimitIfDone(conv, msgs.map((m) => m.id));
       return;
     }
     if (s.state === 'queued' || s.state === 'held_by_host') {
@@ -1346,11 +2047,13 @@ export class Engine {
         const a = this.approvals.resolve(approvalId, 'cancelled');
         if (a) this.event('info', 'approval_resolved', { approval_id: approvalId, state: 'cancelled', why: 'invite_requeued' }, d.participant_id);
         this.store.db.run('DELETE FROM deliveries WHERE id = ?', d.id);
-        if (conv && conv.state === 'pending') this.store.updateConversation(conv.id, { invite_issued_at: null, queued: 1 });
+        // a group member stays invited and gets the invitation again when its session is live (afterLive)
+        if (conv && conv.state === 'pending') this.store.updateConversation(conv.id, group ? { queued: 1 } : { invite_issued_at: null, queued: 1 });
         return;
       }
       for (const m of msgs) if (m.status === 'accepted') this.store.updateMessage(m.id, { status: 'queued' });
       if (!to || msgs.length === 0 || !conv) return;
+      if (s.hold === 'loop_guard') return; // the sender got the hint in its send result; the initiator got the pause notice
       const sender = msgs[0]!.from_id;
       if (s.hold === 'closed' && !conv.queued) {
         this.store.updateConversation(conv.id, { queued: 1 });
@@ -1371,10 +2074,11 @@ export class Engine {
       this.inviteDeliveries.delete(d.id);
       const a = this.approvals.resolve(approvalId, s.state === 'expired' ? 'expired' : 'cancelled');
       if (a) this.event('info', 'approval_resolved', { approval_id: approvalId, state: a.state }, d.participant_id);
-      if (conv && conv.state === 'pending') this.endConversation(conv, 'invite_expired', null);
+      if (conv && conv.state === 'pending') { if (group) this.memberDeclined(conv, d.participant_id, 'expired'); else this.endConversation(conv, 'invite_expired', null); }
       return;
     }
     if (msgs.length === 0 || !conv || !to) return;
+    if (group) { this.groupDeliveryFailed(conv, d, msgs, to, s, sync); return; }
     const failedTurns = msgs.filter((m) => m.turn !== null).length;
     for (const m of msgs) {
       this.store.updateMessage(m.id, { status: s.state, reason: fs.state === 'failed' ? fs.reason : 'queue_expired' });
@@ -1400,8 +2104,8 @@ export class Engine {
     }
   }
 
-  private clearGrokAwaitingTimerOnly(convId: string): void {
-    const g = this.grokAwaiting.get(convId); if (g) { this.clock.clearTimeout(g.timer); this.grokAwaiting.delete(convId); }
+  private clearGrokAwaitingTimerOnly(key: string): void {
+    const g = this.grokAwaiting.get(key); if (g) { this.clock.clearTimeout(g.timer); this.grokAwaiting.delete(key); }
   }
 
   private onApprovalExpired(a: Approval): void {
@@ -1409,7 +2113,7 @@ export class Engine {
     const ctx = a.context;
     if (ctx.kind === 'accept') {
       const c = this.store.conversation(ctx.conversation_id);
-      if (c && c.state === 'pending') this.endConversation(c, 'approval_expired', null);
+      if (c && c.state === 'pending') { if (isGroup(c)) this.memberDeclined(c, a.participant_id, 'expired'); else this.endConversation(c, 'approval_expired', null); }
       return;
     }
     const c = ctx.kind === 'extend' ? this.store.conversation(ctx.conversation_id) ?? null : null;
@@ -1428,6 +2132,13 @@ export class Engine {
       if (data.kind === 'accept' && data.conversation_id) {
         const c = this.store.conversation(data.conversation_id);
         if (!c || c.state !== 'pending') continue;
+        if (isGroup(c) && participant_id) {
+          // a group member's invitation: seen → it did not join; never shown → shown again when the session is live
+          const seen = this.store.deliveriesOf(c.id).some((d) => d.participant_id === participant_id && (d.state === 'handed_off' || d.state === 'delivered') && JSON.parse(d.message_ids).length === 0);
+          if (seen) this.memberDeclined(c, participant_id, 'expired');
+          else for (const d of this.store.deliveriesOf(c.id)) if (d.participant_id === participant_id && ['accepted', 'queued', 'held_by_host'].includes(d.state)) this.store.db.run('DELETE FROM deliveries WHERE id = ?', d.id);
+          continue;
+        }
         const inviteDelivered = this.store.deliveriesOf(c.id).some((d) => d.participant_id === c.invitee_id && (d.state === 'handed_off' || d.state === 'delivered') && JSON.parse(d.message_ids).length === 0);
         if (inviteDelivered) this.endConversation(c, 'approval_expired', null);
         else {
@@ -1492,7 +2203,7 @@ export class Engine {
     if (!chk.ok) return fail(chk.reason, chk.hint ? { hint: chk.hint } : {});
     this.store.updateConversation(id, { turn_limit: chk.newLimit, updated_at: this.clock.now() });
     const conv = this.store.conversation(id)!;
-    for (const pid of [c.initiator_id, c.invitee_id]) this.notify(pid, conv, N.extendedNotice('the user', chk.newLimit));
+    for (const pid of isGroup(c) ? this.joinedMembers(c).map((x) => x.id) : [c.initiator_id, c.invitee_id]) this.notify(pid, conv, N.extendedNotice('the user', chk.newLimit));
     return { status: 'delivered', conversation_id: id, data: { turn_limit: chk.newLimit } };
   }
 
@@ -1503,7 +2214,7 @@ export class Engine {
     const p = this.store.participant(id); if (!p) return;
     this.links.get(id)?.close();
     this.store.updateParticipant(id, { state: 'gone', updated_at: this.clock.now() });
-    for (const c of this.store.conversationsOf(id)) if (c.state !== 'ended') this.endConversation(c, 'participant_gone', null);
+    for (const c of this.store.conversationsOf(id)) if (c.state !== 'ended') this.participantGoneFrom(c, id);
     for (const d of this.store.pendingDeliveries(id)) this.pipeline.settle(d, { state: 'failed', reason: 'recipient_gone' });
     for (const a of this.approvals.all()) if (a.participant_id === id) this.approvals.resolve(a.facts.approval_id, 'cancelled');
     this.event('info', 'participant_removed', {}, id);
@@ -1517,6 +2228,7 @@ export class Engine {
         if ((c.ended_at ?? 0) > before) continue;
         this.store.db.run('DELETE FROM deliveries WHERE conversation_id = ?', c.id);
         this.store.db.run('DELETE FROM messages WHERE conversation_id = ?', c.id);
+        this.store.db.run('DELETE FROM conversation_members WHERE conversation_id = ?', c.id);
         this.store.db.run('DELETE FROM conversations WHERE id = ?', c.id);
         n++;
       }
@@ -1527,7 +2239,10 @@ export class Engine {
 
   /** After `config verify` restores integrity: resume the queue. */
   resumeAfterVerify(): void {
-    for (const c of this.store.conversations('pending')) if (c.invite_issued_at === null) this.tryIssueInvite(c);
+    for (const c of this.store.conversations('pending')) {
+      if (isGroup(c)) { for (const m of this.store.members(c.id)) if (m.state === 'invited') { const p = this.store.participant(m.participant_id); if (p) this.tryIssueGroupInvite(c, p); } }
+      else if (c.invite_issued_at === null) this.tryIssueInvite(c);
+    }
     this.pipeline.kickAll();
   }
 

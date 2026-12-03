@@ -26,7 +26,7 @@ test('status json: schema shape and stable ordering from a status snapshot', () 
   assert.deepEqual(j.bridge, { running: true, version: '0.2.3', pid: 4182, started_at: s.started_at, cli_version: '0.2.3', version_mismatch: null, complete: true, policy: { ok: true, version: 7, mode: 'per_conversation' }, relay: { state: 'connected', mode: 'on_demand' } });
   assert.deepEqual(j.warnings, [{ code: 'auto_mode', agents: ['claude:video-notes'], text: 'Claude Code may not ask before shell commands in these sessions' }]);
   // needs_you: approvals (soonest expiry first), then held messages; deliveries in flight are not listed
-  assert.deepEqual(j.needs_you.map((n) => (n.type === 'approval' ? n.approval_id : n.agent)), ['01JAPPROVAL2', '01JAPPROVAL', 'claude:landing']);
+  assert.deepEqual(j.needs_you.map((n) => (n.type === 'approval' ? n.approval_id : n.type === 'held_messages' ? n.agent : n.conversation_id)), ['01JAPPROVAL2', '01JAPPROVAL', 'claude:landing']);
   assert.deepEqual(j.needs_you[1], { type: 'approval', approval_id: '01JAPPROVAL', kind: 'accept', from: 'grok:researcher', to: 'codex:trading-bot', topic: 'funding-rate summary', turn_limit: 10, expires_at: new Date(NOW + 540_000).toISOString(), conversation_id: '01JCONVPENDING', answer_in: 'codex:trading-bot', answer_with: 'prompt' });
   assert.equal(j.needs_you[0]!.type === 'approval' && j.needs_you[0]!.answer_with, 'cli'); // dontAsk session: agentbridge approve
   assert.deepEqual(j.needs_you[2], { type: 'held_messages', agent: 'claude:landing', hold: 'unknown_mode', count: 2, text: '2 messages held until someone types in it (waiting for first prompt)' });
@@ -46,6 +46,7 @@ test('status json: schema shape and stable ordering from a status snapshot', () 
     turns: { used: 4, limit: 10 }, origin: 'local', queued: false, started_at: new Date(NOW - 3_000_000).toISOString(), ended_at: new Date(NOW - 2_400_000).toISOString(), last_activity_at: new Date(NOW - 2_400_000).toISOString(),
     approvals: [{ kind: 'start', via: 'prompt', agent: 'claude:agentbridge', at: new Date(NOW - 2_990_000).toISOString() }, { kind: 'accept', via: 'cli', agent: 'claude:old-docs', at: new Date(NOW - 2_900_000).toISOString() }],
     turn_log: [],  // the snapshot came from a bridge without it
+    group: false, members: [], paused: false,  // nor group fields (0.4.0+)
   });
   assert.match(j.notices[0]!.title, /message waiting/); // newest first
   // stable: the same state gives byte-identical output, whatever the input order

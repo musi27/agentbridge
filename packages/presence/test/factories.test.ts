@@ -1,5 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { DEFAULT_HELPER_PATH } from '../src/exec.ts';
 import { verifyHelper, createSecretStore, createPresenceChecker, createNotifier, isLaunchdContext, ContextAwareNotifier, HelperMissingError, NotificationUnavailableError } from '../src/factories.ts';
 import { MacKeychainStore } from '../src/keychain.ts';
 import { MacPresenceChecker } from '../src/presence.ts';
@@ -58,12 +59,13 @@ test('createNotifier posts via osascript under launchd by default; launchd: defe
   const runner: Runner = async (file) => { calls.push(file); return { code: 0, signal: null, stdout: '', stderr: '', timedOut: false }; };
   await (await createNotifier({ env: { AGENTBRIDGE_LAUNCHD: '1' }, ppid: 1, runner })).notify({ title: 't', body: 'b' });
   await (await createNotifier({ env: {}, ppid: 4242, runner })).notify({ title: 't', body: 'b' });
-  assert.deepEqual(calls, ['/usr/bin/osascript', '/usr/bin/osascript']);
+  // the helper is asked first; without a clear "posted" from it, osascript posts
+  assert.deepEqual(calls, [DEFAULT_HELPER_PATH, '/usr/bin/osascript', DEFAULT_HELPER_PATH, '/usr/bin/osascript']);
   // osascript failure → reject (the bridge then keeps the popup unshown)
   const failing: Runner = async () => ({ code: 1, signal: null, stdout: '', stderr: 'execution error', timedOut: false });
   await assert.rejects((await createNotifier({ env: { AGENTBRIDGE_LAUNCHD: '1' }, ppid: 1, runner: failing })).notify({ title: 't', body: 'b' }), /exit 1/);
   // opt-out
   const deferred = await createNotifier({ env: { AGENTBRIDGE_LAUNCHD: '1' }, ppid: 4242, launchd: 'defer', runner });
   await assert.rejects(deferred.notify({ title: 't', body: 'b' }), /not shown from the launchd agent/);
-  assert.equal(calls.length, 2);
+  assert.equal(calls.length, 4);
 });

@@ -47,7 +47,15 @@ in `gui/501`: ppid 1, no TTY, `XPC_SERVICE_NAME = live.musi.agentbridge.probe`.
 **Status:** the bundle exists (TODO item 15): `bin/AgentBridge.app` in the npm package, built by
 `packages/presence/native/build.sh`, hosting the presence and keychain helper. Releases ship it
 Developer ID-signed (TODO item 10, [release-signing.md](release-signing.md)); dev builds are ad-hoc.
-Notifications below are not built yet; osascript is still the notifier.
+Since 0.4.0 the bridge posts its alerts through the helper (`AgentBridge notify`), with osascript as the fallback whenever
+macOS doesn't show AgentBridge's notifications; buttons on those alerts and the `init`/`doctor` checks below are not built.
+The menu-bar panel posts its own notification, through `UNUserNotificationCenter`, when a group a Grok bot
+started pauses. Its **Continue…** and **End…** buttons ask for Touch ID, and clicking the notification opens the dropdown. The panel asks for
+permission when it starts. macOS asks only once, and drops the question if the panel exits while it is on screen (seen
+2026-12-03: `agentbridge panel stop` 6 s after the first start). So the panel rereads the permission every 15 s, and the
+dropdown says when notifications are off, with a button to System Settings. While
+the panel can post, it tells the bridge (`panel_notifies` on its status stream), and the bridge records that popup
+for `agentbridge status` without an osascript banner (SPEC §6.7).
 
 A minimal `LSUIElement` app (no Dock icon, no menu bar) that replaces osascript and, ideally,
 also hosts the presence and keychain helper.
@@ -99,7 +107,7 @@ also hosts the presence and keychain helper.
 
 ## Interim behaviour (adopted in M1)
 
-osascript banners are shown from the service (`launchd: 'show'`, the default). The bridge treats
+The osascript fallback's banners are shown from the service (`launchd: 'show'`, the default). The bridge treats
 a must-act popup as **unconfirmed**: it shows it *and* keeps it for the next CLI status
 (`MUST_ACT_POPUPS` in `packages/bridge/src/core/engine.ts`). Must-act popups are:
 - approval needed / expired

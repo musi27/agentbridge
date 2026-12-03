@@ -13,6 +13,8 @@
 //   keychain-delete  {"account": String, "service"?: String}    -> {"ok":true,"deleted":Bool}
 // Keychain service is always "agentbridge"; "service" may only name a throwaway test service
 // "agentbridge.test.<suffix>", so this trusted binary cannot be used as an oracle for other items.
+//   notify           {"title": String, "body": String}          -> {"ok":true} | {"ok":false,"error":"notifications_off","detail":String}
+//                    ok:true only when macOS shows AgentBridge's alerts; otherwise the caller falls back to osascript.
 //   version          {}                                         -> {"ok":true,"version":String,"protocol":1}
 //   panel            argv options, no stdin request: the agent panel menu-bar app (long-running; see PanelApp.swift)
 // Errors: {"ok":false,"error":"bad_request"|"unknown_subcommand"|"keychain","detail":String,"os_status"?:Int}
@@ -177,11 +179,15 @@ if CommandLine.arguments.count >= 2 && CommandLine.arguments[1] == "panel" {
 let args = CommandLine.arguments
 guard args.count == 2 else { fail("bad_request", "usage: AgentBridge <subcommand> < request.json", exitCode: 2) }
 let sub = args[1]
-let known = ["presence", "keychain-get", "keychain-set", "keychain-delete", "version"]
+let known = ["notify", "presence", "keychain-get", "keychain-set", "keychain-delete", "version"]
 guard known.contains(sub) else { fail("unknown_subcommand", "unknown subcommand: \(sub)", exitCode: 2) }
 let req = readRequest()
 switch sub {
 case "presence": presence(req)
+case "notify":
+  let title = str(req, "title"), body = str(req, "body", allowEmpty: true)
+  if let why = postPlainNotification(title: title, body: body) { fail("notifications_off", why) }
+  emit(["ok": true])
 case "keychain-get": keychainGet(req)
 case "keychain-set": keychainSet(req)
 case "keychain-delete": keychainDelete(req)

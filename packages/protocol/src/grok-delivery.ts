@@ -9,6 +9,8 @@ export const DELIVERY_END = 'agentbridge-delivery-end';
 
 export interface DeliveryConversation {
   id: string; topic: string; peer: string; turn: number; turn_limit: number; state: 'active' | 'ended';
+  /** Group conversations (§12.4): every member who joined, initiator first. Each message's `from` says who wrote it. */
+  members?: string[];
 }
 export interface DeliveryMessageIn {
   message_id: string; seq: number; from: string; body: string; in_reply_to?: string; created_at: string;
@@ -46,7 +48,7 @@ function build(input: PackInput, mode: { previewChars: number | null; noticeChar
   });
   return {
     agentbridge: DELIVERY_VERSION,
-    conversation: { id: c.id, topic: sanitizeLabel(c.topic, LIMITS.topicChars), peer: c.peer, turn: c.turn, turn_limit: c.turn_limit, turns_left: Math.max(0, c.turn_limit - c.turn), state: c.state },
+    conversation: { id: c.id, topic: sanitizeLabel(c.topic, LIMITS.topicChars), peer: c.peer, ...(c.members ? { members: [...c.members] } : {}), turn: c.turn, turn_limit: c.turn_limit, turns_left: Math.max(0, c.turn_limit - c.turn), state: c.state },
     messages,
     truncated: mode.previewChars !== null && input.messages.length > 0,
     reply_to: input.replyTo,

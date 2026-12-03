@@ -168,6 +168,70 @@ ALTER TABLE participants ADD COLUMN project_root TEXT;
 CREATE INDEX events_conversation ON events(conversation_id, type);
 `,
   },
+  {
+    version: 5,
+    name: 'group conversations: conversation_members, conversations.is_group, messages.to_id nullable (a group message goes to every member)',
+    sql: `
+CREATE TABLE messages_v5 (
+  id              TEXT PRIMARY KEY,
+  conversation_id TEXT NOT NULL REFERENCES conversations(id),
+  seq             INTEGER NOT NULL,
+  turn            INTEGER,
+  from_id         TEXT NOT NULL,
+  to_id           TEXT,
+  kind            TEXT NOT NULL,
+  body            TEXT NOT NULL,
+  in_reply_to     TEXT,
+  reply_expected  INTEGER NOT NULL DEFAULT 0,
+  notice_code     TEXT,
+  notice_severity TEXT,
+  status          TEXT NOT NULL,
+  reason          TEXT,
+  replied_by      TEXT,
+  created_at      INTEGER NOT NULL,
+  UNIQUE (conversation_id, seq)
+);
+INSERT INTO messages_v5 (id, conversation_id, seq, turn, from_id, to_id, kind, body, in_reply_to, reply_expected, notice_code, notice_severity, status, reason, replied_by, created_at)
+  SELECT id, conversation_id, seq, turn, from_id, to_id, kind, body, in_reply_to, reply_expected, notice_code, notice_severity, status, reason, replied_by, created_at FROM messages;
+DROP TABLE messages;
+ALTER TABLE messages_v5 RENAME TO messages;
+
+ALTER TABLE conversations ADD COLUMN is_group INTEGER NOT NULL DEFAULT 0;
+
+CREATE TABLE conversation_members (
+  conversation_id TEXT NOT NULL REFERENCES conversations(id),
+  participant_id  TEXT NOT NULL REFERENCES participants(id),
+  role            TEXT NOT NULL,
+  state           TEXT NOT NULL,
+  approved_via    TEXT,
+  joined_at       INTEGER,
+  left_at         INTEGER,
+  PRIMARY KEY (conversation_id, participant_id)
+);
+CREATE INDEX conversation_members_participant ON conversation_members(participant_id, state);
+
+INSERT INTO conversation_members (conversation_id, participant_id, role, state, approved_via, joined_at)
+  SELECT c.id, c.initiator_id, 'initiator', 'joined',
+    (SELECT json_extract(e.data, '$.via') FROM events e WHERE e.type = 'conversation_approved' AND e.conversation_id = c.id AND e.participant_id = c.initiator_id ORDER BY e.id LIMIT 1),
+    c.created_at
+  FROM conversations c;
+-- the invitee joined if the conversation ever became active (its conversation_active event), not by turn_count:
+-- an accepted conversation whose turns were all given back (failed deliveries) has turn_count 0 but was joined
+INSERT INTO conversation_members (conversation_id, participant_id, role, state, approved_via, joined_at)
+  SELECT c.id, c.invitee_id, 'member',
+    CASE WHEN c.state = 'pending' THEN 'invited' WHEN c.state = 'active' OR c.activated THEN 'joined' ELSE 'declined' END,
+    (SELECT json_extract(e.data, '$.via') FROM events e WHERE e.type = 'conversation_approved' AND e.conversation_id = c.id AND e.participant_id = c.invitee_id ORDER BY e.id LIMIT 1),
+    CASE WHEN c.state = 'active' OR c.activated THEN c.created_at ELSE NULL END
+  FROM (SELECT x.*, (x.turn_count > 0 OR EXISTS (SELECT 1 FROM events e WHERE e.type = 'conversation_active' AND e.conversation_id = x.id)) AS activated FROM conversations x) c;
+`,
+  },
+  {
+    version: 6,
+    name: 'group resume by the user (M3): conversations.resumed_seq, the last message seq when the user continued a paused Grok-started group',
+    sql: `
+ALTER TABLE conversations ADD COLUMN resumed_seq INTEGER;
+`,
+  },
 ];
 
 export const SCHEMA_VERSION = MIGRATIONS.at(-1)!.version;

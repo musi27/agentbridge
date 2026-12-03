@@ -115,6 +115,26 @@ but shell tampering runs unprompted, so the prompt is no defence.
   get messages to a session can make it stop working until you step in (retry, switch model or start a new session).
   Mitigations: you approve each conversation, so decline further invites from an agent that sends such messages, and
   end its conversations.
+- **A group conversation spreads one tricked member to every member.** In a group (up to 4 agents) every message goes
+  to every member, so a member that read a poisoned file or page speaks straight to the others in one turn, with no
+  agent's judgment in between (a two-agent conversation reaches only its peer). Mitigations: each local member
+  approves joining in its own prompt, which says it will see messages from all members; group messages are framed as
+  untrusted like any other; and the loop guard pauses the group after `limits.group_pause_after` (default 10) member
+  messages in a row without the session that started it, which then asks you before going on. Resuming is still that
+  session's choice as a model (it can't prove you said yes), so it limits how long members answer each other, not
+  whether a tricked message reaches them ([SPEC §6.7](../SPEC.md#67-group-conversations)).
+- **A Grok bot can start a group, so the internet-facing relay can raise several prompts at once.** A Grok-started
+  group asks each local session it names to accept, with a topic Grok wrote (always shown as untrusted). Nothing joins
+  without your yes in that session's own prompt, and auto mode never skips it on the public relay, but more prompts
+  make it easier to click yes without reading. Each invitation says plainly that a Grok bot started the group from
+  outside your computer and who else is in it. A compromised relay or bot could already ask for two-agent
+  conversations; with groups it can ask for up to three local sessions at once, still one prompt each, and still
+  bound by the invite limits (one pending group per bot counts as one invite, and a member that declines starts a
+  10-minute cooldown). Because Grok's own "go on" could be the model's choice, a forged relay call or another agent's
+  doing, nothing Grok sends resumes a paused Grok-started group: it stays paused until you continue it on your Mac.
+  You can end it with `agentbridge end`, and any member can leave; it also ends when the bot ends it or the last
+  other member leaves ([SPEC §7.4 F](../SPEC.md#74-the-sequences)). See
+  [Continuing a paused group from the menu bar](#continuing-a-paused-group-from-the-menu-bar).
 - **Grok-side approval is optional and user-configured.** agentbridge does not rely on it.
 - **Grok's reports in your Grok chat are written by the model**, so they are best effort.
 
@@ -215,6 +235,35 @@ short in the prompt. Checked against Codex CLI 0.171.0's source; the prompt's la
 The 2.1.330 binary contains a code path ("Hook satisfied user interaction … via updatedInput") that testing could not
 trigger. The hook cases should be re-checked on Claude Code upgrades.
 
+### Continuing a paused group from the menu bar
+
+A group that a Grok bot started pauses after `limits.group_pause_after` messages in a row, and no agent can continue
+it: not the bot (its "go on" could be the model's own choice, another member talking it round, or a forged relay
+call), and not a local member (their messages are the ones being held). Only you can, on the Mac: **Continue** on the
+group's "Needs you" row in the AgentBridge menu bar, or `agentbridge resume <id>` in a terminal. A notification leads
+to the row.
+
+- **The menu bar never changes anything itself.** Continue runs `agentbridge resume <id> --menu-bar`, a privileged
+  command, so the bridge runs the same Touch ID check as for `agentbridge approve` before anything changes. End runs
+  `agentbridge end <id>`, likewise. The menu bar takes the verb and the conversation id from the status snapshot and
+  builds the command from its own fixed table; it refuses an id that is not a bridge id, so a snapshot can't make it
+  run anything else.
+- **No agent path reaches it.** There is no `bridge_*` tool for it (Claude, Codex or Grok), the relay can't call it,
+  and no message text is read for it. `agentbridge resume` is in the deny rules, and the standing instruction tells
+  agents never to run it. As with every privileged command, Touch ID is the real barrier.
+- **Provenance.** The bridge logs `group_resumed` (how: `menu_bar` or `cli`; how many held messages it released) and
+  adds a `resume` entry with agent `user` to the conversation's approval list. `--menu-bar` only labels the entry: any
+  caller can pass it, and it changes no check.
+- **The notification.** When the menu-bar panel can post notifications, it posts its own and the bridge skips its
+  osascript banner. The panel says so on its status stream (`panel_notifies`). A local program that falsely claims it
+  only suppresses that banner: the pause stays listed for `agentbridge status` and in the menu bar, and nothing is
+  continued. The notification's **Continue…** and **End…** run the same commands as the row's buttons, with Touch ID.
+- **Every other alert** ignores `panel_notifies`. The bridge asks the signed helper to post it as AgentBridge
+  (`AgentBridge notify`), and uses osascript unless the helper answers that macOS shows AgentBridge's alerts. Any local
+  program can run that helper too, so a notification with AgentBridge's icon is not proof that the bridge sent it, just
+  as with its Touch ID dialog. Such a notification has no buttons. Clicking it opens the dropdown if the menu-bar panel
+  is running, and otherwise does nothing: without arguments the app exits at once.
+
 ### Grok side
 
 Grok Bot's Auto-review approval cards are optional and are not part of the guarantee. Grok bots auto-accept
@@ -281,8 +330,9 @@ The bridge tracks each Claude session's permission mode from hook events.
 These CLI commands always need **user presence**: Touch ID, falling back to your macOS account password (macOS
 LocalAuthentication, `deviceOwnerAuthentication`).
 
-`config set`, `config verify`, `approve`, `decline`, `extend`, `revoke`, `remove`, `add grok`, `show`, `end`, `stop`,
-`identity rotate`, `purge`, `uninstall`.
+`config set`, `config verify`, `approve`, `decline`, `extend`, `resume`, `revoke`, `remove`, `add grok`, `show`, `end`,
+`stop`, `identity rotate`, `purge`, `uninstall`. The menu bar's buttons (Continue and End on a paused group) run these
+same commands, so they need the same check.
 
 - The **bridge itself** runs the check when it receives a privileged request, through a small Swift helper it launches.
   The CLI holds no bearer token that could be replayed. The exception is `uninstall`, which has to work without a
@@ -305,7 +355,7 @@ Claude Code plugins cannot ship permission rules (a plugin's own `settings.json`
 `init` writes these into your Claude Code user settings, and `agentbridge doctor` checks they are present:
 
 - `Bash(agentbridge config:*)`, `Bash(agentbridge approve:*)`, `Bash(agentbridge decline:*)`,
-  `Bash(agentbridge extend:*)`, `Bash(agentbridge revoke:*)`, `Bash(agentbridge remove:*)`, `Bash(agentbridge add:*)`,
+  `Bash(agentbridge extend:*)`, `Bash(agentbridge resume:*)`, `Bash(agentbridge revoke:*)`, `Bash(agentbridge remove:*)`, `Bash(agentbridge add:*)`,
   `Bash(agentbridge purge:*)`, `Bash(agentbridge identity:*)`, `Bash(agentbridge show:*)`, `Bash(agentbridge end:*)`,
   `Bash(agentbridge stop:*)`, `Bash(agentbridge uninstall:*)`
 - `Edit(~/.agentbridge/**)`, which in Claude Code 2.1.330 covers every file-editing tool

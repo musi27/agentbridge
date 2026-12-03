@@ -8,10 +8,13 @@ export const RETRY_BACKOFF_MS = [2_000, 10_000, 30_000] as const;
 /** When an adapter answers queued/rate_limited (its own cap), look again after this long. */
 export const ADAPTER_CAP_RECHECK_MS = 60_000;
 
-/** `participant` holds stop this participant's queue (ordering); `conversation` holds skip only that conversation. */
+/**
+ * `participant` holds stop this participant's queue (ordering); `conversation` holds skip only that conversation;
+ * `item` holds only this delivery (the group loop guard: later deliveries of the conversation, such as notices, still go).
+ */
 export type Gate =
   | { go: true }
-  | { hold: Exclude<Hold, null>; scope: 'participant' | 'conversation'; reason?: Reason; recheckInMs?: number }
+  | { hold: Exclude<Hold, null>; scope: 'participant' | 'conversation' | 'item'; reason?: Reason; recheckInMs?: number }
   | { fail: Reason; hint?: string };
 
 export type Settled =
@@ -39,7 +42,7 @@ export class Pipeline {
   private readonly store: Store; private readonly clock: Clock; private readonly hooks: PipelineHooks;
   private readonly chains = new Map<string, Promise<void>>();
   private readonly again = new Set<string>();
-  private readonly waiters = new Map<string, Array<(d: DeliveryRow) => void>>();
+  private readonly waiters = new Map<string, Array<(d: DeliveryRow | undefined) => void>>();
   private readonly recheck = new Map<string, TimerHandle>();
   private stopped = false;
   private readonly inFlight = new Set<string>();
@@ -63,19 +66,20 @@ export class Pipeline {
   }
 
   /** Enqueue, pump, and wait until this delivery settles (or `timeoutMs`). */
-  async enqueueAndWait(e: EnqueueInput, timeoutMs = 15_000): Promise<DeliveryRow> {
+  async enqueueAndWait(e: EnqueueInput, timeoutMs = 15_000): Promise<DeliveryRow | undefined> {
     const row = this.enqueue(e);
     const p = this.waitFor(row.id, timeoutMs);
     this.kick(e.participant_id);
     return p;
   }
 
-  waitFor(id: string, timeoutMs: number): Promise<DeliveryRow> {
+  /** Resolves with the settled row, the row as it stands at `timeoutMs`, or undefined if the delivery was dropped. */
+  waitFor(id: string, timeoutMs: number): Promise<DeliveryRow | undefined> {
     return new Promise((resolve) => {
       const cur = this.store.delivery(id);
-      if (cur && cur.state !== 'accepted') { resolve(cur); return; }
+      if (!cur || cur.state !== 'accepted') { resolve(cur); return; }
       let done = false;
-      const t = setTimeout(() => { if (!done) { done = true; resolve(this.store.delivery(id)!); } }, timeoutMs);
+      const t = setTimeout(() => { if (!done) { done = true; resolve(this.store.delivery(id)); } }, timeoutMs);
       t.unref?.();
       const list = this.waiters.get(id) ?? [];
       list.push((d) => { if (!done) { done = true; clearTimeout(t); resolve(d); } });
@@ -99,6 +103,12 @@ export class Pipeline {
   kickAll(): void { for (const pid of new Set(this.store.pendingDeliveries().map((d) => d.participant_id))) void this.kick(pid); }
 
   /** Wait for all running pumps (tests, shutdown). */
+  /** Remove a delivery that is no longer wanted (its recipient left the group). Anyone waiting on it gets undefined. */
+  drop(id: string): void {
+    this.store.db.run('DELETE FROM deliveries WHERE id = ?', id);
+    const ws = this.waiters.get(id); if (ws) { this.waiters.delete(id); for (const w of ws) w(undefined); }
+  }
+
   async idle(): Promise<void> { while (this.chains.size) await Promise.all([...this.chains.values()]); }
 
   stop(): void { this.stopped = true; for (const t of this.recheck.values()) this.clock.clearTimeout(t); this.recheck.clear(); }
@@ -147,6 +157,7 @@ export class Pipeline {
       if ('hold' in g) {
         if (g.recheckInMs !== undefined) this.scheduleRecheck(participantId, g.recheckInMs);
         if (row.state !== 'queued' || row.hold !== g.hold) this.settle(row, { state: 'queued', hold: g.hold, ...(g.reason ? { reason: g.reason } : {}) });
+        if (g.scope === 'item') continue;
         if (g.scope === 'conversation' && row.conversation_id) { skipConv.add(row.conversation_id); continue; }
         this.holdRest(participantId, row, g.hold, g.reason); return;
       }

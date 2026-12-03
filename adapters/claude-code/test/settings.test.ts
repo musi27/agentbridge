@@ -63,9 +63,9 @@ test('crossSessionInbound: readings report what was found, including malformed f
   assert.ok(r.readings.some((x) => x.source === 'projectSettings' && x.value === 'hold'));
 });
 
-test('deny rules: §11.4 list (13 Bash prefixes + Edit on ~/.agentbridge)', () => {
-  assert.equal(DENY_RULES.length, 14);
-  for (const s of ['config', 'approve', 'decline', 'extend', 'revoke', 'remove', 'add', 'purge', 'identity', 'show', 'end', 'stop', 'uninstall']) {
+test('deny rules: §11.4 list (14 Bash prefixes + Edit on ~/.agentbridge)', () => {
+  assert.equal(DENY_RULES.length, 15);
+  for (const s of ['config', 'approve', 'decline', 'extend', 'resume', 'revoke', 'remove', 'add', 'purge', 'identity', 'show', 'end', 'stop', 'uninstall']) {
     assert.ok(DENY_RULES.includes(`Bash(agentbridge ${s}:*)`), s);
   }
   assert.ok(DENY_RULES.includes('Edit(~/.agentbridge/**)'));

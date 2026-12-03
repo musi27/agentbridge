@@ -116,7 +116,9 @@ test('codexConfirmTool: the copies come first and are required; the Claude Code 
     assert.ok(schema.required.includes(k), k);
     assert.equal(schema.properties[k]!.type, (base.inputSchema as { properties: Record<string, { type?: string }> }).properties[of]!.type);
   }
-  assert.equal(schema.properties['agent']!.pattern, '^(claude|grok|fake|codex):[A-Za-z0-9_-]{1,64}$');
+  // the same pattern as peer: one address, or a group's member list (naming N4 keeps it within what Codex shows)
+  assert.equal(schema.properties['agent']!.pattern, (base.inputSchema as { properties: Record<string, { pattern?: string }> }).properties['peer']!.pattern);
+  assert.match('claude:api (+ codex:auth, grok:researcher)', new RegExp(schema.properties['agent']!.pattern!));
   assert.equal(schema.additionalProperties, false);
   assert.deepEqual(cx._meta, base._meta);
   assert.match(cx.description, /Codex's prompt/);

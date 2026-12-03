@@ -4,7 +4,10 @@
 // Data: runs `<node> [node args] <cli> status --watch --json` as a child and decodes one JSON object per line
 // (docs/status-json.md). The JSON shaping stays in one place (TypeScript); this side only groups and draws.
 // The child is restarted with backoff when it exits, and killed and restarted when it goes quiet for longer than
-// three heartbeats. Read-only: nothing here approves, declines or reads a transcript.
+// three heartbeats. Nothing here changes state directly: a "Needs you" button (M3: Continue or End a paused group a
+// Grok bot started) runs the matching privileged `agentbridge` command, and the bridge confirms it with Touch ID, as
+// it would for the same command typed in a terminal (ActionRunner). It never reads a transcript.
+// It also posts its own notification for a newly paused group (PausedGroupNotifier), with the same Continue and End.
 //
 // Usage:
 //   AgentBridge panel [--home <dir>] -- <node> [node args…] <cli entry>   menu-bar app (what the LaunchAgent runs)
@@ -16,6 +19,7 @@ import AppKit
 import Combine
 import Foundation
 import SwiftUI
+import UserNotifications
 
 // MARK: config
 
@@ -47,6 +51,14 @@ func parsePanelArgs(_ args: [String]) -> PanelConfig {
 final class PanelStore: ObservableObject {
   @Published var model = PanelModel.placeholder("connecting", "Connecting to agentbridge…")
   let config: PanelConfig
+  /// Runs the "Needs you" buttons (privileged CLI commands, confirmed with Touch ID by the bridge).
+  let actions: ActionRunner
+  /// AgentBridge may post notifications: the stream says so (AGENTBRIDGE_PANEL_NOTIFIES=1), so the bridge leaves the
+  /// group-paused banner to this app.
+  private(set) var notifies = false
+  /// macOS doesn't show AgentBridge's notifications: the dropdown says so.
+  @Published var notificationsOff = false
+  private var quietRestart = false
   private var child: Process?
   private var buffer = Data()
   private var lastLine = Date()
@@ -55,7 +67,19 @@ final class PanelStore: ObservableObject {
   private var watchdog: Timer?
   private var stopping = false
 
-  init(config: PanelConfig) { self.config = config }
+  init(config: PanelConfig) { self.config = config; self.actions = ActionRunner(command: config.command, homeArgs: config.homeArgs) }
+
+  /// Notifications became allowed (or not): restart the stream so its environment says so.
+  func setNotifies(_ on: Bool) {
+    guard on != notifies else { return }
+    notifies = on
+    if let c = child, c.isRunning { quietRestart = true; c.terminate() }
+  }
+
+  func setPermission(_ p: NotifyPermission) {
+    notificationsOff = p == .off
+    setNotifies(p == .on)
+  }
 
   func start() {
     if let file = config.snapshotFile {
@@ -79,6 +103,7 @@ final class PanelStore: ObservableObject {
     let p = Process()
     p.executableURL = URL(fileURLWithPath: config.command[0])
     p.arguments = Array(config.command.dropFirst()) + ["status", "--watch", "--json"] + config.homeArgs
+    if notifies { var env = ProcessInfo.processInfo.environment; env["AGENTBRIDGE_PANEL_NOTIFIES"] = "1"; p.environment = env }
     let out = Pipe()
     p.standardOutput = out
     p.standardInput = FileHandle.nullDevice
@@ -124,6 +149,7 @@ final class PanelStore: ObservableObject {
   private func exited(status: Int32) {
     child = nil
     if stopping { return }
+    if quietRestart { quietRestart = false; spawn(); return }
     // a child that ran for a while was healthy: start again quickly
     if Date().timeIntervalSince(lastGoodStart) > 60 { backoff = 1 }
     if model.status == "ok" || model.status == "connecting" {
@@ -163,6 +189,170 @@ final class PanelStore: ObservableObject {
     do { try p.run() } catch { completion(error.localizedDescription) }
   }
 }
+
+// MARK: actions: "Needs you" buttons
+
+/// Runs a "Needs you" action as `agentbridge <args>`: the same privileged command a person would type, so the bridge
+/// runs its own Touch ID check before anything changes (§9.2). The arguments come from `cliArguments` (a fixed table).
+/// Keeps what the person should see per action: running ("Waiting for Touch ID…"), or why it failed. Success needs no
+/// message: the row disappears with the next snapshot.
+final class ActionRunner: ObservableObject {
+  @Published private(set) var running: Set<String> = []
+  @Published private(set) var failed: [String: String] = [:]
+  private let command: [String]
+  private let homeArgs: [String]
+  init(command: [String], homeArgs: [String]) { self.command = command; self.homeArgs = homeArgs }
+
+  func isBusy(_ target: String) -> Bool { running.contains { $0.hasSuffix(":" + target) } }
+
+  /// `onFail`: after `failed` says why (a notification button has no row to show it on, so the dropdown opens).
+  func run(_ a: NeedAction, onFail: @escaping () -> Void = {}) {
+    guard !isBusy(a.target) else { return }
+    guard !command.isEmpty else { failed[a.id] = "This panel wasn't started by agentbridge: run agentbridge \(a.verb) \(a.target)"; onFail(); return }
+    guard let args = cliArguments(a) else { failed[a.id] = "Unknown action."; onFail(); return }
+    running.insert(a.id); failed[a.id] = nil
+    let p = Process()
+    p.executableURL = URL(fileURLWithPath: command[0])
+    p.arguments = Array(command.dropFirst()) + args + homeArgs
+    let err = Pipe(); p.standardError = err; p.standardOutput = FileHandle.nullDevice; p.standardInput = FileHandle.nullDevice
+    p.terminationHandler = { [weak self] proc in
+      let text = String(data: err.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8) ?? ""
+      DispatchQueue.main.async {
+        self?.running.remove(a.id)
+        if proc.terminationStatus != 0 { self?.failed[a.id] = actionError(text); onFail() }
+      }
+    }
+    do { try p.run() } catch { running.remove(a.id); failed[a.id] = error.localizedDescription; onFail() }
+  }
+}
+
+/// The CLI's error line, shortened for the dropdown. A refused or cancelled Touch ID changed nothing.
+func actionError(_ stderr: String) -> String {
+  let t = stderr.trimmingCharacters(in: .whitespacesAndNewlines)
+  if t.contains("unauthenticated") { return "Not confirmed with Touch ID: nothing changed." }
+  let last = t.split(separator: "\n").last.map(String.init) ?? ""
+  return last.isEmpty ? "Failed." : last.replacingOccurrences(of: "agentbridge: ", with: "")
+}
+
+private struct NeedActionsKey: EnvironmentKey { static let defaultValue: ActionRunner? = nil }
+extension EnvironmentValues {
+  /// Where "Needs you" buttons run; nil draws the rows without buttons.
+  var needActions: ActionRunner? { get { self[NeedActionsKey.self] } set { self[NeedActionsKey.self] = newValue } }
+}
+
+// MARK: notifications: a newly paused group
+
+/// Whether macOS really shows AgentBridge's alerts: allowed, and with a banner or alert style. A quiet or hidden
+/// delivery doesn't count, so the caller uses osascript instead.
+func alertsShown(_ s: UNNotificationSettings) -> Bool {
+  s.authorizationStatus == .authorized && s.alertSetting == .enabled && s.alertStyle != .none
+}
+/// UNUserNotificationCenter needs the app bundle (it crashes in a bare executable).
+var notificationsAvailable: Bool { Bundle.main.bundleIdentifier != nil && Bundle.main.bundlePath.hasSuffix(".app") }
+
+enum NotifyPermission { case asking, on, off }
+
+/// Posts AgentBridge's own notification when a group a Grok bot started pauses (M3), with Continue and End (each asks
+/// for Touch ID); clicking the notification itself opens the dropdown. Groups already paused when the panel starts don't
+/// notify again. When a group is continued or ended, its notification is removed.
+/// macOS asks for permission only once, and drops the question if the panel exits while it is on screen, so the
+/// permission is read again every 15 s and when the dropdown opens: a change in System Settings needs no restart.
+final class PausedGroupNotifier: NSObject, UNUserNotificationCenterDelegate {
+  var onOpen: () -> Void = {}
+  var onAction: (NeedAction) -> Void = { _ in }
+  var onPermission: (NotifyPermission) -> Void = { _ in }
+  private var seen: Set<String>?
+  private var rows: [String: NeedRow] = [:]
+  private var center: UNUserNotificationCenter?
+  private var permission: NotifyPermission?
+  private var asked = false
+  private var timer: Timer?
+  private static let category = "group_paused"
+
+  func start() {
+    guard notificationsAvailable else { return }
+    let c = UNUserNotificationCenter.current()
+    center = c; c.delegate = self
+    c.setNotificationCategories([UNNotificationCategory(identifier: Self.category, actions: [
+      UNNotificationAction(identifier: "resume", title: "Continue…", options: []),
+      UNNotificationAction(identifier: "end", title: "End…", options: [.destructive]),
+    ], intentIdentifiers: [], options: [])])
+    checkPermission()
+    timer = Timer.scheduledTimer(withTimeInterval: 15, repeats: true) { [weak self] _ in self?.checkPermission() }
+  }
+
+  func checkPermission() {
+    center?.getNotificationSettings { s in
+      let now: NotifyPermission = s.authorizationStatus == .notDetermined ? .asking : alertsShown(s) ? .on : .off
+      DispatchQueue.main.async { self.apply(now) }
+    }
+  }
+
+  private func apply(_ now: NotifyPermission) {
+    if now == .asking && !asked {
+      asked = true
+      center?.requestAuthorization(options: [.alert, .sound]) { _, _ in DispatchQueue.main.async { self.checkPermission() } }
+    }
+    guard now != permission else { return }
+    permission = now
+    onPermission(now)
+  }
+
+  func update(_ m: PanelModel) {
+    guard m.status == "ok" else { return }
+    let paused = m.needsYou.filter { $0.kind == "group_paused" }
+    rows = Dictionary(paused.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
+    let ids = Set(rows.keys)
+    defer { seen = ids }
+    guard let before = seen, let c = center else { return }
+    // while alerts aren't shown, the bridge posts the banner
+    for r in paused where permission == .on && !before.contains(r.id) {
+      guard let n = r.notification else { continue }
+      let content = UNMutableNotificationContent()
+      content.title = n.title
+      content.body = n.body
+      content.sound = .default
+      if !r.actions.isEmpty { content.categoryIdentifier = Self.category }
+      c.add(UNNotificationRequest(identifier: r.id, content: content, trigger: nil))
+    }
+    let gone = before.subtracting(ids)
+    if !gone.isEmpty { c.removeDeliveredNotifications(withIdentifiers: Array(gone)) }
+  }
+
+  /// The action comes from the current row, never from the notification; a row that is gone just opens the dropdown.
+  func userNotificationCenter(_ c: UNUserNotificationCenter, didReceive r: UNNotificationResponse, withCompletionHandler done: @escaping () -> Void) {
+    let id = r.notification.request.identifier, verb = r.actionIdentifier
+    DispatchQueue.main.async {
+      if let a = self.rows[id]?.actions.first(where: { $0.verb == verb }) { self.onAction(a) } else { self.onOpen() }
+    }
+    done()
+  }
+  func userNotificationCenter(_ c: UNUserNotificationCenter, willPresent n: UNNotification, withCompletionHandler done: @escaping (UNNotificationPresentationOptions) -> Void) {
+    done([.banner, .list, .sound])
+  }
+}
+
+/// `AgentBridge notify` (the bridge's own alerts): posts one plain notification, without buttons, if macOS shows
+/// AgentBridge's alerts. Returns nil when posted, else why not. Never asks for permission.
+func postPlainNotification(title: String, body: String) -> String? {
+  guard notificationsAvailable else { return "not running from AgentBridge.app" }
+  let c = UNUserNotificationCenter.current()
+  let sem = DispatchSemaphore(value: 0)
+  var why: String? = "no answer from Notification Center"
+  c.getNotificationSettings { s in
+    guard alertsShown(s) else { why = "notifications are off for AgentBridge"; sem.signal(); return }
+    let content = UNMutableNotificationContent()
+    content.title = title; content.body = body; content.sound = .default
+    // a fresh id: one alert never replaces another
+    c.add(UNNotificationRequest(identifier: "alert-\(UUID().uuidString)", content: content, trigger: nil)) { e in
+      why = e?.localizedDescription; sem.signal()
+    }
+  }
+  return sem.wait(timeout: .now() + 4) == .timedOut ? "no answer from Notification Center" : why
+}
+
+/// System Settings → Notifications → AgentBridge.
+let notificationSettingsURL = URL(string: "x-apple.systempreferences:com.apple.Notifications-Settings.extension?id=live.musi.agentbridge")!
 
 // MARK: colours (from the app icon: sky = talking, coral = needs you)
 
@@ -236,7 +426,18 @@ struct PanelView: View {
       if m.status == "ok" {
         if !m.needsYou.isEmpty { NeedsYouSection(rows: m.needsYou) }
         ForEach(m.warnings, id: \.self) { w in
-          Text(w).font(.system(size: 11)).foregroundColor(.secondary).fixedSize(horizontal: false, vertical: true)
+          if let who = w.detail {
+            Text(w.text).font(.system(size: 11)).foregroundColor(.secondary).lineLimit(1).help(who).accessibilityHint(who)
+          } else {
+            Text(w.text).font(.system(size: 11)).foregroundColor(.secondary).fixedSize(horizontal: false, vertical: true)
+          }
+        }
+        if store.notificationsOff {
+          HStack(spacing: 6) {
+            Text("Notifications are off for AgentBridge").font(.system(size: 11)).foregroundColor(.secondary).lineLimit(1)
+            Spacer(minLength: 4)
+            Button("Open Settings…") { NSWorkspace.shared.open(notificationSettingsURL) }.controlSize(.small)
+          }
         }
         if m.incomplete {
           Text("The bridge is older than this CLI: conversations and projects show after agentbridge init.")
@@ -414,6 +615,7 @@ struct Diamond: View {
 
 struct NeedsYouSection: View {
   let rows: [NeedRow]
+  @Environment(\.needActions) private var runner
   var body: some View {
     VStack(alignment: .leading, spacing: 4) {
       ForEach(rows) { r in
@@ -430,6 +632,7 @@ struct NeedsYouSection: View {
           if !r.context.isEmpty {
             Text(r.context).font(.system(size: 11)).foregroundColor(.secondary).lineLimit(1).truncationMode(.tail).padding(.leading, 14)
           }
+          if !r.actions.isEmpty, let runner { NeedActionsView(actions: r.actions, runner: runner).padding(.leading, 14).padding(.top, 3) }
         }
         .help(r.detail)
       }
@@ -437,6 +640,28 @@ struct NeedsYouSection: View {
     .padding(.horizontal, 8).padding(.vertical, 6)
     .background(RoundedRectangle(cornerRadius: 8).fill(Color.abNeed.opacity(0.12)))
     .accessibilityElement(children: .contain).accessibilityLabel("Needs you")
+  }
+}
+
+/// "Continue…  End…" under a row; while one runs, "Waiting for Touch ID…"; a failure in coral below.
+struct NeedActionsView: View {
+  let actions: [NeedAction]
+  @ObservedObject var runner: ActionRunner
+  var body: some View {
+    VStack(alignment: .leading, spacing: 3) {
+      HStack(spacing: 6) {
+        ForEach(Array(actions.enumerated()), id: \.element.id) { i, a in
+          let b = Button(a.label) { runner.run(a) }.controlSize(.small).help(a.help).disabled(runner.isBusy(a.target))
+          if i == 0 { b.buttonStyle(.borderedProminent).tint(.abNeed) } else { b }
+        }
+        if actions.contains(where: { runner.running.contains($0.id) }) {
+          Text("Waiting for Touch ID…").font(.system(size: 11)).foregroundColor(.secondary)
+        }
+      }
+      ForEach(actions.compactMap { runner.failed[$0.id] }, id: \.self) { t in
+        Text(t).font(.system(size: 11)).foregroundColor(.abNeed).fixedSize(horizontal: false, vertical: true)
+      }
+    }
   }
 }
 
@@ -453,7 +678,7 @@ struct ConversationRowView: View {
         }
         Text(row.turns).font(.system(size: 11, design: .monospaced)).foregroundColor(.secondary)
       }
-      PairView(from: row.from, to: row.to).padding(.leading, 12)
+      if row.group { GroupMembersView(members: row.members).padding(.leading, 12) } else { PairView(from: row.from, to: row.to).padding(.leading, 12) }
     }
     .help(row.approvals.joined(separator: "\n"))
   }
@@ -479,6 +704,22 @@ struct PairView: View {
     }
     .font(.system(size: 11.5)).foregroundColor(.secondary)
     .accessibilityElement(children: .combine).accessibilityLabel("\(displayName(from)) and \(displayName(to))")
+  }
+}
+
+/// A group conversation's members: "[icon] harbor · [icon] ledgerly · [icon] researcher", the initiator first.
+struct GroupMembersView: View {
+  let members: [String]
+  var body: some View {
+    HStack(spacing: 4) {
+      ForEach(Array(members.enumerated()), id: \.offset) { i, m in
+        if i > 0 { Text("·").layoutPriority(1) }
+        AppIconView(app: appOf(m), size: 13)
+        Text(bareName(m)).lineLimit(1).truncationMode(.middle)
+      }
+    }
+    .font(.system(size: 11.5)).foregroundColor(.secondary)
+    .accessibilityElement(children: .combine).accessibilityLabel("Group: " + members.map(displayName).joined(separator: ", "))
   }
 }
 
@@ -626,6 +867,7 @@ final class PanelAppDelegate: NSObject, NSApplicationDelegate {
   let popover = NSPopover()
   var sub: AnyCancellable?
   lazy var graphWindow = GraphWindowController(store: store)
+  let notifier = PausedGroupNotifier()
 
   init(store: PanelStore) { self.store = store }
 
@@ -646,11 +888,17 @@ final class PanelAppDelegate: NSObject, NSApplicationDelegate {
     item.button?.action = #selector(toggle)
     item.button?.setAccessibilityLabel("AgentBridge")
     let host = NSHostingController(rootView: PanelView(store: store, onTurnOff: { [weak self] in self?.confirmTurnOff() }, onQuit: { NSApp.terminate(nil) },
-                                                       onOpenWindow: { [weak self] in self?.openWindow() }))
+                                                       onOpenWindow: { [weak self] in self?.openWindow() })
+      .environment(\.needActions, store.actions))
     host.sizingOptions = .preferredContentSize
     popover.contentViewController = host
     popover.behavior = .transient
-    sub = store.$model.receive(on: RunLoop.main).sink { [weak self] m in self?.updateIcon(m) }
+    sub = store.$model.receive(on: RunLoop.main).sink { [weak self] m in self?.updateIcon(m); self?.notifier.update(m) }
+    notifier.onOpen = { [weak self] in self?.showDropdown() }
+    // only the live panel posts notifications (not a saved snapshot shown for a design check)
+    notifier.onAction = { [weak self] a in self?.store.actions.run(a, onFail: { self?.showDropdown() }) }
+    notifier.onPermission = { [weak self] p in self?.store.setPermission(p) }
+    if store.config.snapshotFile == nil && !store.config.command.isEmpty { notifier.start() }
     store.start()
     if store.config.openWindow { DispatchQueue.main.async { self.openWindow() } }
   }
@@ -664,10 +912,18 @@ final class PanelAppDelegate: NSObject, NSApplicationDelegate {
       : m.iconCount > 0 ? "AgentBridge: \(m.iconCount) waiting on you" : "AgentBridge"
   }
 
+  /// A click on the group-paused notification: open the dropdown, where Continue is.
+  func showDropdown() {
+    guard let b = item.button, !popover.isShown else { return }
+    notifier.checkPermission()
+    NSApp.activate(ignoringOtherApps: true)
+    popover.show(relativeTo: b.bounds, of: b, preferredEdge: .minY); popover.contentViewController?.view.window?.makeKey()
+  }
+
   @objc func toggle() {
     guard let b = item.button else { return }
     if popover.isShown { popover.performClose(nil) }
-    else { popover.show(relativeTo: b.bounds, of: b, preferredEdge: .minY); popover.contentViewController?.view.window?.makeKey() }
+    else { notifier.checkPermission(); popover.show(relativeTo: b.bounds, of: b, preferredEdge: .minY); popover.contentViewController?.view.window?.makeKey() }
   }
 
   func confirmTurnOff() {
@@ -699,13 +955,13 @@ func singleInstance() -> Bool {
   return flock(fd, LOCK_EX | LOCK_NB) == 0  // fd stays open (and locked) for the life of the process
 }
 
-/// `panel --render-png <out.png> --snapshot-file <f> [--tab agents|conversations] [--dark]`: draws the dropdown off-screen
+/// `panel --render-png <out.png> --snapshot-file <f> [--tab agents|conversations] [--dark] [--notifications-off]`: draws the dropdown off-screen
 /// into a PNG (design checks and PR screenshots; needs no Screen Recording permission). Never shown, no status item.
 /// `--window [graph options] [--select edge:<id>|conv:<id>|node:<id>] [--size <w>x<h>] [--appearance light|dark]` draws the
 /// graph window instead
 /// (graph options as for `--print-model --graph`; nothing is written to the app's preferences).
 func renderPNG(_ args: [String]) -> Never {
-  var out = "", file = "", tab = "conversations", dark = false, window = false, select = "", size = NSSize(width: 1060, height: 640)
+  var out = "", file = "", tab = "conversations", dark = false, notificationsOff = false, window = false, select = "", size = NSSize(width: 1060, height: 640)
   var i = 0
   while i < args.count {
     switch args[i] {
@@ -713,6 +969,7 @@ func renderPNG(_ args: [String]) -> Never {
     case "--snapshot-file": file = i + 1 < args.count ? args[i + 1] : ""; i += 1
     case "--tab": tab = i + 1 < args.count ? args[i + 1] : tab; i += 1
     case "--dark": dark = true
+    case "--notifications-off": notificationsOff = true
     case "--window": window = true
     case "--select": select = i + 1 < args.count ? args[i + 1] : ""; i += 1
     case "--size":
@@ -728,6 +985,7 @@ func renderPNG(_ args: [String]) -> Never {
   if dark { app.appearance = NSAppearance(named: .darkAqua) }
   let store = PanelStore(config: PanelConfig(snapshotFile: file))
   store.start()
+  store.notificationsOff = notificationsOff
   let view: NSView
   if window {
     let o = parseGraphOptions(args)
@@ -750,7 +1008,9 @@ func renderPNG(_ args: [String]) -> Never {
       .frame(width: size.width, height: size.height).background(Color(nsColor: .windowBackgroundColor)))
   } else {
     UserDefaults.standard.set(tab, forKey: "agentPanel.tab")
-    view = NSHostingView(rootView: PanelView(store: store, onTurnOff: {}, onQuit: {}).background(Color(nsColor: .windowBackgroundColor)))
+    // a runner with no command: buttons are drawn, and can't run anything
+    view = NSHostingView(rootView: PanelView(store: store, onTurnOff: {}, onQuit: {}).environment(\.needActions, ActionRunner(command: [], homeArgs: []))
+      .background(Color(nsColor: .windowBackgroundColor)))
     size = view.fittingSize
   }
   let win = NSWindow(contentRect: NSRect(origin: .zero, size: size), styleMask: .borderless, backing: .buffered, defer: false)

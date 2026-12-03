@@ -22,8 +22,13 @@ export interface WatchStatus {
     approvals?: Array<{ kind: string; via: string; agent: string; at: string; turn_limit?: number }>;
     // 0.2.9+: the last turns, who and when (no text), for the graph window's sequence view
     turn_log?: Array<{ turn: number; from: string; at: string }>;
+    // 0.4.0+: group conversations (§6.7). `members`: everyone in the conversation (two-agent ones list both), with role and state
+    group?: boolean;
+    members?: Array<{ address: string; role: string; state: string }>;
   }>;
   waiting_deliveries?: Array<{ participant: string; hold: string | null; count: number }>;
+  // 0.4.0+: groups the loop guard paused (§6.7); `by_user_only`: a Grok-started group only the user can continue (M3)
+  paused_groups?: Array<{ conversation_id: string; initiator: string; members: string[]; paused_after: number; held: number; paused_at: string | null; by_user_only: boolean }>;
   recent_notices?: Array<{ at: string; title?: string; body?: string }>;
   relay?: { configured: boolean; connected: boolean | null; mode: string | null };
   now?: string;
@@ -43,7 +48,9 @@ export interface PanelHealth {
 }
 export interface WaitingApproval { type: 'approval'; id: string; kind: string; participant: string; peer: string; topic: string; turnLimit: number | null; expiresInS: number | null; text: string }
 export interface WaitingDelivery { type: 'delivery'; participant: string; hold: string | null; count: number; text: string }
-export type WaitingRow = WaitingApproval | WaitingDelivery;
+/** A Grok-started group the loop guard paused: only the user continues it (M3), from the menu bar or `agentbridge resume`. */
+export interface WaitingGroupPaused { type: 'group_paused'; id: string; initiator: string; members: string[]; pausedAfter: number; held: number; pausedAt: string | null; text: string }
+export type WaitingRow = WaitingApproval | WaitingDelivery | WaitingGroupPaused;
 export interface ConversationView { id: string; a: string; b: string; topic: string; state: string; turnsUsed: number; turnLimit: number; queued: boolean; updatedAt: string; agoS: number }
 export interface AgentView { address: string; kind: string; title: string; mode: string; state: string; activity: AgentActivity; shortId: string; folder: string }
 export interface NoticeView { at: string; agoS: number; title: string; body: string }
@@ -78,6 +85,7 @@ const HOLD_TEXT: Record<string, string> = {
   cap: "held: this bot's hourly delivery cap is reached",
   retry: 'retrying delivery',
   invite_wait: 'held until the invite is accepted',
+  loop_guard: 'held: its group paused after too many messages in a row',
 };
 
 const ms = (iso: string | undefined | null): number | null => { if (!iso) return null; const t = Date.parse(iso); return Number.isNaN(t) ? null : t; };
@@ -101,9 +109,12 @@ export function buildPanel(s: WatchStatus, o: { cliVersion: string; nowMs?: numb
     relay, relayText, complete,
   };
 
+  // a group shows the other members who joined (or are invited): "claude:api ↔ codex:auth, grok:researcher"
+  const groupOthers = (c: NonNullable<WatchStatus['conversation_list']>[number]): string | null => !c.group || !c.members ? null
+    : c.members.filter((m) => m.role !== 'initiator' && (m.state === 'joined' || m.state === 'invited')).map((m) => plainText(m.address)).join(', ') || null;
   const conversations: ConversationView[] = (s.conversation_list ?? [])
     .filter((c) => c.state !== 'ended')
-    .map((c) => ({ id: plainText(c.id), a: plainText(c.initiator), b: plainText(c.invitee), topic: plainText(c.topic), state: plainText(c.state), turnsUsed: c.turn_count, turnLimit: c.turn_limit, queued: !!c.queued, updatedAt: c.updated_at, agoS: agoS(c.updated_at) }))
+    .map((c) => ({ id: plainText(c.id), a: plainText(c.initiator), b: groupOthers(c) ?? plainText(c.invitee), topic: plainText(c.topic), state: plainText(c.state), turnsUsed: c.turn_count, turnLimit: c.turn_limit, queued: !!c.queued, updatedAt: c.updated_at, agoS: agoS(c.updated_at) }))
     .sort((x, y) => (x.state === y.state ? x.agoS - y.agoS : x.state === 'active' ? -1 : 1));
 
   const approvals: WaitingApproval[] = s.pending_approvals.map((a) => {
@@ -115,8 +126,14 @@ export function buildPanel(s: WatchStatus, o: { cliVersion: string; nowMs?: numb
     .filter((d) => d.hold !== null)
     .map((d) => ({ type: 'delivery', participant: plainText(d.participant), hold: d.hold, count: d.count, text: `${d.count} message${d.count === 1 ? '' : 's'} ${HOLD_TEXT[d.hold!] ?? `held (${plainText(d.hold)})`}` }));
 
+  const paused: WaitingGroupPaused[] = (s.paused_groups ?? []).filter((g) => g.by_user_only).map((g) => {
+    const id = plainText(g.conversation_id);
+    return { type: 'group_paused', id, initiator: plainText(g.initiator), members: g.members.map(plainText), pausedAfter: g.paused_after, held: g.held, pausedAt: g.paused_at,
+      text: `continue it from AgentBridge in the menu bar, or: agentbridge resume ${id} (end it: agentbridge end ${id})` };
+  });
+
   const approvalFor = new Set(approvals.map((a) => a.participant));
-  const inConv = new Set(conversations.filter((c) => c.state === 'active').flatMap((c) => [c.a, c.b]));
+  const inConv = new Set(conversations.filter((c) => c.state === 'active').flatMap((c) => [c.a, ...c.b.split(', ')]));
   const agents: AgentView[] = [];
   let closedCount = 0;
   for (const p of s.participants) {
@@ -134,7 +151,7 @@ export function buildPanel(s: WatchStatus, o: { cliVersion: string; nowMs?: numb
   const warnings: string[] = [];
   if (s.auto_mode_sessions.length) warnings.push(`auto mode (Claude Code may not ask before shell commands): ${s.auto_mode_sessions.map(plainText).join(', ')}`);
 
-  return { at: new Date(now).toISOString(), health, waiting: [...approvals, ...deliveries], conversations, agents, closedCount, notices, warnings };
+  return { at: new Date(now).toISOString(), health, waiting: [...approvals, ...paused, ...deliveries], conversations, agents, closedCount, notices, warnings };
 }
 
 /** 75 → "1m", 3600 → "1h". */
@@ -185,6 +202,10 @@ export function renderPanel(v: PanelView, o: RenderOptions = {}): string[] {
     if (w.type === 'approval') {
       const who = w.kind === 'accept' ? `${w.peer} → ${w.participant}` : w.kind === 'start' ? `${w.participant} → ${w.peer}` : `${w.participant} ↔ ${w.peer}`;
       const t = ` ● ${w.kind}: ${who}   ${quote(w.topic)}${w.turnLimit !== null ? `  (${w.turnLimit} turns)` : ''}`;
+      line(t, `${yellow(' ●')}${t.slice(2)}`);
+      line(`   ${w.text}`, dim(`   ${w.text}`));
+    } else if (w.type === 'group_paused') {
+      const t = ` ● group paused: ${w.members.join(', ')}   (${w.pausedAfter} messages in a row${w.held ? `, ${w.held} held` : ''})`;
       line(t, `${yellow(' ●')}${t.slice(2)}`);
       line(`   ${w.text}`, dim(`   ${w.text}`));
     } else {

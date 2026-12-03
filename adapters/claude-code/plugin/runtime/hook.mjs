@@ -12,6 +12,12 @@ var LIMITS = {
   bodyBytes: 32 * 1024,
   turnLimitDefault: 30,
   turnLimitMax: 200,
+  groupMaxAgents: 4,
+  // agents per group conversation, initiator included (policy limits.group_max_agents may only lower it)
+  groupPauseAfterDefault: 10,
+  // L3 loop guard K: member messages in a row without the initiator before the group pauses
+  codexDisplayChars: 60,
+  // Codex's MCP prompt cuts each shown argument to this many characters (§11a)
   turnWarningAt: 2,
   // "2 turns left" header when turns_left <= this
   ipcFrameBytes: 256 * 1024,
@@ -292,7 +298,7 @@ function startBridgeDetached(cli, env = process.env) {
 }
 
 // src/version.ts
-var PLUGIN_VERSION = "0.3.0";
+var PLUGIN_VERSION = "0.4.0";
 var PLUGIN_NAME = "agentbridge";
 var MCP_SERVER_NAME = "agentbridge";
 var TOOL_NAME_PREFIX = `mcp__plugin_${PLUGIN_NAME}_${MCP_SERVER_NAME}__`;

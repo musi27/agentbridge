@@ -8,7 +8,7 @@ import { buildPanel, plainText, type WatchStatus } from './panel.ts';
 export const STATUS_SCHEMA = 1;
 
 export type Project = { key: string; label: string };
-export type ApprovalVia = 'prompt' | 'cli' | 'allow_rule' | 'bot';
+export type ApprovalVia = 'prompt' | 'cli' | 'allow_rule' | 'bot' | 'menu_bar';
 
 export interface StatusBridge {
   running: true;
@@ -28,6 +28,24 @@ export interface NeedsApproval {
   /** `prompt`: answer in that prompt; `cli`: that session cannot show prompts (dontAsk), use `agentbridge approve <id>`. */
   answer_with: 'prompt' | 'cli';
 }
+/**
+ * What the menu bar can do for a "needs you" row. Each maps to a privileged CLI command that the bridge confirms with
+ * Touch ID (§9.2): `resume` = `agentbridge resume <conversation_id>`, `end` = `agentbridge end <conversation_id>`.
+ * Rows without `actions` are copy-only. Built so that later rows (approving an invitation) can add their own verbs.
+ */
+export type NeedAction = 'resume' | 'end';
+/** A group a Grok bot started, paused by the loop guard (§6.7): only the user continues it, on this Mac (M3). */
+export interface NeedsGroupPaused {
+  type: 'group_paused'; conversation_id: string; initiator: string;
+  /** Everyone who joined, the initiator first. */
+  members: string[];
+  /** The loop guard's K: messages in a row before it paused. */
+  paused_after: number;
+  /** Messages held while paused (they go out when the user continues it). */
+  held: number;
+  paused_at: string | null;
+  actions: NeedAction[];
+}
 export interface NeedsHeld { type: 'held_messages'; agent: string; hold: string; count: number; text: string }
 export interface StatusAgent {
   address: string; app: string; name: string; short_id: string; title: string | null;
@@ -46,6 +64,15 @@ export interface StatusConversation {
   approvals: Array<{ kind: string; via: string; agent: string; at: string; turn_limit?: number }>;
   /** The last turns (at most 50), oldest first: who took each and when. Never message text. Empty from older bridges. */
   turn_log: Array<{ turn: number; from: string; at: string }>;
+  /** A group conversation (§6.7): drawn as a room with a line to each member. False from older bridges. */
+  group: boolean;
+  /**
+   * Everyone in the conversation, the initiator first, with `role` (initiator | member) and `state`
+   * (invited | joined | declined | left). Two-agent conversations list both. Empty from older bridges.
+   */
+  members: Array<{ address: string; role: string; state: string }>;
+  /** The loop guard paused this group (§6.7). False from older bridges. */
+  paused: boolean;
 }
 export interface StatusNotice { at: string; title: string; body: string }
 export interface StatusWarning { code: string; text: string; agents?: string[] }
@@ -54,7 +81,7 @@ export interface StatusSnapshot {
   schema: number; kind: 'snapshot'; generated_at: string;
   bridge: StatusBridge | { running: false; error: string; cli_version: string };
   warnings: StatusWarning[];
-  needs_you: Array<NeedsApproval | NeedsHeld>;
+  needs_you: Array<NeedsApproval | NeedsGroupPaused | NeedsHeld>;
   agents: StatusAgent[];
   closed_agents: number;
   conversations: StatusConversation[];
@@ -100,6 +127,7 @@ export function buildStatusJson(s: WatchStatus, o: { cliVersion: string; nowMs: 
   const expiresAt = new Map(s.pending_approvals.map((a) => [plainText(a.approval_id), a]));
   const approvals: NeedsApproval[] = [];
   const held: NeedsHeld[] = [];
+  const paused: NeedsGroupPaused[] = [];
   for (const w of v.waiting) {
     if (w.type === 'approval') {
       const a = expiresAt.get(w.id);
@@ -112,10 +140,14 @@ export function buildStatusJson(s: WatchStatus, o: { cliVersion: string; nowMs: 
         conversation_id: a?.conversation_id ? plainText(a.conversation_id) : null,
         answer_in: w.participant, answer_with: NO_PROMPT_MODES.has(mode) ? 'cli' : 'prompt',
       });
+    } else if (w.type === 'group_paused') {
+      paused.push({ type: 'group_paused', conversation_id: w.id, initiator: w.initiator, members: w.members, paused_after: w.pausedAfter, held: w.held, paused_at: w.pausedAt, actions: ['resume', 'end'] });
     } else held.push({ type: 'held_messages', agent: w.participant, hold: plainText(w.hold), count: w.count, text: noPaths(w.text) });
   }
   approvals.sort((x, y) => (x.expires_at === y.expires_at ? cmp(x.approval_id, y.approval_id) : x.expires_at === null ? 1 : y.expires_at === null ? -1 : cmp(x.expires_at, y.expires_at)));
   held.sort((x, y) => cmp(x.agent, y.agent) || cmp(x.hold, y.hold));
+  paused.sort((x, y) => cmp(x.paused_at ?? '', y.paused_at ?? '') || cmp(x.conversation_id, y.conversation_id));
+  const pausedIds = new Set((s.paused_groups ?? []).map((g) => plainText(g.conversation_id)));
 
   const conversations: StatusConversation[] = (s.conversation_list ?? []).map((c) => ({
     id: plainText(c.id), from: plainText(c.initiator), to: plainText(c.invitee), topic: noPaths(plainText(c.topic)), state: plainText(c.state), end_reason: c.end_reason ? plainText(c.end_reason) : null,
@@ -123,6 +155,9 @@ export function buildStatusJson(s: WatchStatus, o: { cliVersion: string; nowMs: 
     started_at: c.created_at ?? null, ended_at: c.ended_at ?? null, last_activity_at: c.updated_at,
     approvals: (c.approvals ?? []).map((a) => ({ kind: plainText(a.kind), via: plainText(a.via), agent: plainText(a.agent), at: a.at, ...(a.turn_limit !== undefined ? { turn_limit: a.turn_limit } : {}) })),
     turn_log: (c.turn_log ?? []).map((t) => ({ turn: t.turn, from: plainText(t.from), at: t.at })),
+    group: !!c.group,
+    members: (c.members ?? []).map((m) => ({ address: plainText(m.address), role: plainText(m.role), state: plainText(m.state) })),
+    paused: pausedIds.has(plainText(c.id)),
   })).sort((x, y) => cmp(y.last_activity_at, x.last_activity_at) || cmp(x.id, y.id));
 
   const agentOf = (address: string, base: { kind: string; title: string; state: string; activity: StatusAgent['activity']; shortId: string; folder: string }): StatusAgent => {
@@ -137,7 +172,7 @@ export function buildStatusJson(s: WatchStatus, o: { cliVersion: string; nowMs: 
   // a closed agent stays out (it counts in closed_agents) unless a listed conversation names it: the graph needs its node
   const shown = new Set(agents.map((a) => a.address));
   let closed = v.closedCount;
-  for (const c of conversations) for (const address of [c.from, c.to]) {
+  for (const c of conversations) for (const address of new Set([c.from, c.to, ...c.members.filter((m) => m.state === 'joined' || m.state === 'invited').map((m) => m.address)])) {
     const r = raw.get(address);
     if (shown.has(address) || !r || (r.state !== 'closed' && r.state !== 'gone')) continue;
     shown.add(address); closed--;
@@ -150,7 +185,7 @@ export function buildStatusJson(s: WatchStatus, o: { cliVersion: string; nowMs: 
 
   return {
     schema: STATUS_SCHEMA, kind: 'snapshot', generated_at: iso(o.nowMs), bridge, warnings,
-    needs_you: [...approvals, ...held], agents, closed_agents: Math.max(0, closed), conversations,
+    needs_you: [...approvals, ...paused, ...held], agents, closed_agents: Math.max(0, closed), conversations,
     notices: v.notices.map((n) => ({ at: n.at, title: noPaths(n.title), body: noPaths(n.body) })),
   };
 }

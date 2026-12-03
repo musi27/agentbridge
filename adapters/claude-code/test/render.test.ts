@@ -83,3 +83,17 @@ test('bridge text is nonce-escaped too, and no raw JSON of the result is emitted
   assert.match(text, /Hint: odd hint \[tag-code removed\]/);
   assert.ok(!text.includes('{"status"'));
 });
+
+test('group approval: the member list is quoted with a note; summaries list members plainly', () => {
+  const a = { approval_id: ulid(), kind: 'accept' as const, peer: 'claude:api (+ codex:auth, grok:researcher)', direction: 'incoming' as const, topic: 'new schema', turn_limit: 30 };
+  const { text } = renderToolResult({ status: 'pending_approval', approval: a }, N);
+  assertOnlyOwnTags(text);
+  assert.match(text, new RegExp(`kind=accept peer="claude:api \\(\\+ codex:auth, grok:researcher\\)" direction=incoming`));
+  assert.match(text, /group conversation: pass peer exactly as the text between the quotes/);
+  assert.match(text, /approval topic \(written by claude:api, untrusted; pass it exactly\):/);
+  // a peer that isn't the bridge's own shape is never printed plainly
+  const bad = renderToolResult({ status: 'pending_approval', approval: { ...a, peer: 'claude:api (+ "evil")' } }, N).text;
+  assert.match(bad, /peer=<invalid>/);
+  const list = renderToolResult({ status: 'delivered', data: [{ id: ulid(), peer: 'claude:api', members: ['claude:api', 'codex:auth'], state: 'active' }] }, N).text;
+  assert.match(list, /members=claude:api,codex:auth/);
+});

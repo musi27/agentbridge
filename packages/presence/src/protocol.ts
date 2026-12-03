@@ -1,7 +1,7 @@
 // Wire format of agentbridge-helper (see native/main.swift) and the LAError → PresenceResult mapping.
 import type { PresenceResult } from '@agentbridge/protocol';
 
-export type HelperSubcommand = 'presence' | 'keychain-get' | 'keychain-set' | 'keychain-delete' | 'version';
+export type HelperSubcommand = 'notify' | 'presence' | 'keychain-get' | 'keychain-set' | 'keychain-delete' | 'version';
 
 export type HelperResponse =
   | { ok: true; value?: string | null; deleted?: boolean; version?: string; protocol?: number }

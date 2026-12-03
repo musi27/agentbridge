@@ -10,7 +10,7 @@ import { ENDPOINT, FakeTransport, addBot, relayCall, result } from './grok-helpe
 
 test('§6.6 end summary: each side\'s last message is a word-boundary preview with "…", ≤ 280 chars, in both renderings', () => {
   const long = `${'word '.repeat(54)}and then describe the overall design`; // 270 + 36 chars: the 280 cut falls inside a word
-  const n = endSummaryNotice({ conversationId: ulid(), a: 'claude:x', b: 'grok:r', topic: 't', turnsUsed: 4, turnLimit: 30, durationMs: 60_000, reason: 'ended_by_participant', last: [{ from: 'grok:r', body: long }, { from: 'claude:x', body: 'short' }] });
+  const n = endSummaryNotice({ conversationId: ulid(), participants: ['claude:x', 'grok:r'], topic: 't', turnsUsed: 4, turnLimit: 30, durationMs: 60_000, reason: 'ended_by_participant', last: [{ from: 'grok:r', body: long }, { from: 'claude:x', body: 'short' }] });
   const part = n.parts.find((p) => p.kind === 'untrusted' && p.label.startsWith('Last message from grok:r'))!;
   assert.ok(part.text.endsWith('…')); assert.ok(Array.from(part.text).length <= 280);
   assert.ok(/(^| )\S+…$/.test(part.text) && long.includes(part.text.slice(0, -1))); // ends on a whole word

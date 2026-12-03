@@ -5,7 +5,7 @@ import { existsSync } from 'node:fs';
 import { callHelper, DEFAULT_HELPER_PATH, HelperError, type HelperClientOptions, type Runner } from './exec.ts';
 import { KEYCHAIN_SERVICE, MacKeychainStore, TEST_SERVICE_RE } from './keychain.ts';
 import { LAUNCHD_ENV_FLAG } from './launchd.ts';
-import { OsascriptNotifier } from './notifier.ts';
+import { AppNotifier, OsascriptNotifier } from './notifier.ts';
 import { MacPresenceChecker } from './presence.ts';
 
 export const HELPER_PROTOCOL = 1;
@@ -72,7 +72,7 @@ export class NotificationUnavailableError extends Error {
 }
 
 /**
- * Notifier with an optional launchd opt-out. By default (`launchd: 'show'`) it posts via osascript
+ * Notifier with an optional launchd opt-out. By default (`launchd: 'show'`) it posts as AgentBridge, else via osascript,
  * in every context: the 2026-11-22 re-probe showed banners from the launchd agent. It rejects only
  * when osascript fails (non-zero exit / timeout), which the bridge treats as "unshown". Exit 0 is
  * not proof the user saw it (Focus, Script Editor notifications off), so the bridge also keeps
@@ -97,11 +97,12 @@ export interface CreateNotifierOptions {
   ppid?: number;
   /** Under launchd: 'show' (default) posts via osascript; 'defer' throws so the popup waits for the next CLI call. */
   launchd?: 'defer' | 'show';
-  /** For tests: replaces the osascript process runner. */
+  /** For tests: replaces the process runner (helper and osascript). */
   runner?: Runner;
 }
 
 export async function createNotifier(opts: CreateNotifierOptions = {}): Promise<Notifier> {
   const inLaunchd = isLaunchdContext(opts.env ?? process.env, opts.ppid ?? process.ppid);
-  return new ContextAwareNotifier(new OsascriptNotifier(opts.runner === undefined ? {} : { runner: opts.runner }), inLaunchd && (opts.launchd ?? 'show') === 'defer');
+  const runner = opts.runner === undefined ? {} : { runner: opts.runner };
+  return new ContextAwareNotifier(new AppNotifier(new OsascriptNotifier(runner), runner), inLaunchd && (opts.launchd ?? 'show') === 'defer');
 }

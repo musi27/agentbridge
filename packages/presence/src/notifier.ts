@@ -1,5 +1,5 @@
 import type { Notifier } from '@agentbridge/protocol';
-import { run, type Runner } from './exec.ts';
+import { callHelper, run, type HelperClientOptions, type Runner } from './exec.ts';
 
 /**
  * Title/body/subtitle are passed to osascript as argv items after `--` and read with
@@ -51,5 +51,25 @@ export class OsascriptNotifier implements Notifier {
     const r = await runner(this.#opts.osascriptPath ?? '/usr/bin/osascript', osascriptArgs(n), { timeoutMs: this.#opts.timeoutMs ?? 10_000 });
     if (r.timedOut) throw new Error('osascript notification timed out');
     if (r.code !== 0) throw new Error(`osascript notification failed (exit ${r.code}): ${r.stderr.trim().slice(0, 300)}`);
+  }
+}
+
+/**
+ * Posts as AgentBridge (its icon and name) through the helper's `notify`. The helper says ok only when macOS shows
+ * AgentBridge's alerts; any other answer (off, missing, hung, an older helper) goes to `fallback`. It decides from the
+ * helper's own answer alone, never from a claim another process makes (`panel_notifies`), so nothing can silence an
+ * alert by claiming to show it. A duplicate after a timeout is better than a missed alert.
+ */
+export class AppNotifier implements Notifier {
+  readonly #fallback: Notifier;
+  readonly #helper: HelperClientOptions;
+  constructor(fallback: Notifier, helper: HelperClientOptions = {}) { this.#fallback = fallback; this.#helper = helper; }
+
+  async notify(n: { title: string; body: string; subtitle?: string }): Promise<void> {
+    const title = cleanNotificationText(n.title, LIMITS.title) || 'agentbridge';
+    const body = cleanNotificationText([n.subtitle, n.body].filter(Boolean).join(': '), LIMITS.body);
+    let posted = false;
+    try { posted = (await callHelper('notify', { title, body }, { ...this.#helper, timeoutMs: 6000 })).ok; } catch { /* fall back */ }
+    if (!posted) await this.#fallback.notify(n);
   }
 }

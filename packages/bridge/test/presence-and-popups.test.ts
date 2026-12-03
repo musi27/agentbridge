@@ -6,19 +6,19 @@ import { presenceReason } from '../src/ipc/cli-methods.ts';
 import { MUST_ACT_POPUPS } from '../src/core/engine.ts';
 import { harness } from './helpers.ts';
 
-const VERBS = new Set(['approve', 'allow', 'decline', 'change', 'check', 'show', 'end', 'raise', 'stop', 'remove', 'delete', 'replace', 'add', 'rotate', 'run']);
+const VERBS = new Set(['approve', 'allow', 'decline', 'change', 'check', 'show', 'end', 'raise', 'stop', 'remove', 'delete', 'replace', 'add', 'rotate', 'run', 'continue']);
 const privileged = (Object.keys(CLI_METHODS) as CliMethod[]).filter((m) => (CLI_METHODS[m] as { privileged?: boolean }).privileged);
 
 test('every privileged reason is a lowercase verb phrase that does not repeat the app name ("AgentBridge is trying to <reason>.")', () => {
   assert.ok(privileged.length >= 10);
   const approval = (kind: string) => ({ facts: { kind, peer: 'grok:researcher', turn_limit: 30 } });
   const engines = [
-    { approvals: { get: () => undefined } },
-    { approvals: { get: () => approval('start') } },
-    { approvals: { get: () => approval('accept') } },
-    { approvals: { get: () => approval('extend') } },
+    { approvals: { get: () => undefined }, pausedGroups: () => [] },
+    { approvals: { get: () => approval('start') }, pausedGroups: () => [] },
+    { approvals: { get: () => approval('accept') }, pausedGroups: () => [] },
+    { approvals: { get: () => approval('extend') }, pausedGroups: () => [{ conversation_id: 'x', members: ['grok:researcher', 'codex:auth'] }] },
   ] as unknown as Parameters<typeof presenceReason>[2][];
-  const params = { approval_id: 'x', key: 'limits.turns', address: 'grok:researcher' };
+  const params = { approval_id: 'x', conversation_id: 'x', key: 'limits.turns', address: 'grok:researcher' };
   for (const m of privileged) {
     for (const e of engines) {
       const r = presenceReason(m, params, e);

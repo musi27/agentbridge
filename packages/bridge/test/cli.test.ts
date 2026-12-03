@@ -4,7 +4,7 @@ import { parseArgs, toRequest, main, UsageError, PRIVILEGED } from '../src/cli/m
 import { ipcHarness, cleanup } from './ipc-helpers.ts';
 
 test('§11.4: global flags before a privileged subcommand are rejected; after it they are fine', () => {
-  for (const argv of [['--json', 'approve', 'X'], ['--home', '/x', 'config', 'set', 'a', 'b'], ['--home=/x', 'stop'], ['--json', 'config', 'verify'], ['--json', 'end', 'X'], ['--json', 'add', 'grok'], ['--json', 'uninstall'], ['--home', '/x', 'uninstall', '--purge-data']]) {
+  for (const argv of [['--json', 'approve', 'X'], ['--home', '/x', 'config', 'set', 'a', 'b'], ['--home=/x', 'stop'], ['--json', 'config', 'verify'], ['--json', 'end', 'X'], ['--json', 'resume', 'X'], ['--json', 'add', 'grok'], ['--json', 'uninstall'], ['--home', '/x', 'uninstall', '--purge-data']]) {
     assert.throws(() => parseArgs(argv), UsageError, argv.join(' '));
   }
   assert.deepEqual(parseArgs(['approve', 'X', '--json']), { cmd: 'approve', args: ['X'], json: true });
@@ -12,7 +12,7 @@ test('§11.4: global flags before a privileged subcommand are rejected; after it
   assert.deepEqual(parseArgs(['--home', '/h', 'config', 'get']), { cmd: 'config', args: ['get'], json: false, home: '/h' });
   assert.throws(() => parseArgs(['-x', 'approve']), UsageError);
   // the CLI's privileged set matches §9.2
-  assert.deepEqual([...PRIVILEGED].sort(), ['add', 'approve', 'config set', 'config verify', 'decline', 'end', 'extend', 'identity', 'purge', 'remove', 'revoke', 'show', 'stop', 'uninstall']);
+  assert.deepEqual([...PRIVILEGED].sort(), ['add', 'approve', 'config set', 'config verify', 'decline', 'end', 'extend', 'identity', 'purge', 'remove', 'resume', 'revoke', 'show', 'stop', 'uninstall']);
   assert.deepEqual(parseArgs(['uninstall', '--purge-data', '--home', '/h', '--json']), { cmd: 'uninstall', args: ['--purge-data'], json: true, home: '/h' });
 });
 
@@ -20,6 +20,9 @@ test('cli: commands map to IPC methods', () => {
   const r = (s: string): { method: string; params: unknown } => toRequest(parseArgs(s.split(' ')));
   assert.deepEqual(r('approve 01ABC'), { method: 'cli.approve', params: { approval_id: '01ABC' } });
   assert.deepEqual(r('extend C 5'), { method: 'cli.extend', params: { conversation_id: 'C', add_turns: 5 } });
+  assert.deepEqual(r('resume C'), { method: 'cli.resume', params: { conversation_id: 'C' } });
+  assert.deepEqual(r('resume C --menu-bar'), { method: 'cli.resume', params: { conversation_id: 'C', via: 'menu_bar' } });
+  assert.throws(() => r('resume'), UsageError); assert.throws(() => r('resume A B'), UsageError);
   assert.deepEqual(r('end --inactive 2h'), { method: 'cli.end', params: { inactive: '2h' } });
   assert.deepEqual(r('config set allowlist.add allow claude:* -> grok:*'), { method: 'cli.config_set', params: { key: 'allowlist.add', value: 'allow claude:* -> grok:*' } });
   assert.deepEqual(r('config verify'), { method: 'cli.config_verify', params: { action: 'show' } });

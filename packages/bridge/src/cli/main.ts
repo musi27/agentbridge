@@ -15,8 +15,8 @@ import type { RoundTripResult } from '../grok/setup.ts';
 import type { WatchStatus } from './panel.ts';
 import type { RelayRuntime as RelayRuntimeT } from '../relay/runtime.ts';
 
-export const PRIVILEGED = new Set(['config set', 'config verify', 'approve', 'decline', 'extend', 'revoke', 'remove', 'add', 'show', 'end', 'stop', 'identity', 'purge', 'uninstall']);
-export const COMMANDS = ['status', 'agents', 'conversations', 'doctor', 'logs', 'open', 'start', 'stop', 'config', 'approve', 'decline', 'extend', 'end', 'show', 'remove', 'revoke', 'add', 'identity', 'purge', 'init', 'uninstall', 'panel', 'serve', 'help'];
+export const PRIVILEGED = new Set(['config set', 'config verify', 'approve', 'decline', 'extend', 'resume', 'revoke', 'remove', 'add', 'show', 'end', 'stop', 'identity', 'purge', 'uninstall']);
+export const COMMANDS = ['status', 'agents', 'conversations', 'doctor', 'logs', 'open', 'start', 'stop', 'config', 'approve', 'decline', 'extend', 'resume', 'end', 'show', 'remove', 'revoke', 'add', 'identity', 'purge', 'init', 'uninstall', 'panel', 'serve', 'help'];
 
 export interface Parsed { cmd: string; args: string[]; json: boolean; home?: string }
 export class UsageError extends Error {}
@@ -63,6 +63,7 @@ Setup:
     on by default (init starts it at login); panel stop turns it off for good, panel start turns it back on
 Privileged (Touch ID / password, checked by the bridge):
   approve <id> | decline <id> | extend <id> <n> | end <id> | end --inactive <duration> | show <id>
+  resume <id>   continue a group a Grok bot started, paused by the loop guard (also: Continue in the menu bar)
   config set <key> <value> | config verify [show|reapprove|restore] | remove <address> | purge [--before <duration>] | stop
   add grok | revoke grok:<name> | identity rotate (M2)
   uninstall [--purge-data]   remove the plugin, login agent and deny rules (works without a running bridge)
@@ -110,6 +111,7 @@ function human(cmd: string, r: unknown, print: Print): void {
     return;
   }
   if (cmd === 'logs') { for (const e of rows(r)) print(`${e['at']} ${String(e['level']).padEnd(7)} ${e['type']}${e['participant'] ? ` ${e['participant']}` : ''}${e['conversation_id'] ? ` ${e['conversation_id']}` : ''}`); return; }
+  if (cmd === 'resume') { const o = r as { conversation_id: string; data?: { released?: number } }; const n = o.data?.released ?? 0; print(`group ${o.conversation_id} continued${n ? `: ${n} held message${n === 1 ? '' : 's'} released` : ''}`); return; }
   if (cmd === 'open') { const o = r as { command: string; cwd: string | null }; print(o.cwd ? `cd ${JSON.stringify(o.cwd)} && ${o.command}` : o.command); return; }
   if (cmd === 'show') {
     const t = r as { initiator: string; invitee: string; topic: string; state: string; turns: string; messages: Array<{ seq: number; from: string; body: string }> };
@@ -179,7 +181,9 @@ async function watchStatus(socket: string, o: { watch: boolean; json: boolean },
   const fetch = async (): Promise<WatchStatus> => {
     try {
       if (!client || client.closed) { try { client = await IpcClient.open(socket, 'cli'); } catch { throw new Error('agentbridge is not running (start it with: agentbridge start)'); } }
-      return await client.request<WatchStatus>('cli.status', { watch: true }, 5000);
+      // AgentBridge.app's panel sets AGENTBRIDGE_PANEL_NOTIFIES=1 when it may post notifications (it then posts the
+      // group-paused one itself, and the bridge skips its duplicate banner)
+      return await client.request<WatchStatus>('cli.status', { watch: true, ...(process.env['AGENTBRIDGE_PANEL_NOTIFIES'] === '1' ? { panel_notifies: true } : {}) }, 5000);
     } catch (e) { client?.close(); client = null; throw e; }
   };
   try {
@@ -261,6 +265,12 @@ export function toRequest(p: Parsed): { method: string; params: unknown } {
     case 'approve': need(1, 'approve <approval-id>'); return { method: 'cli.approve', params: { approval_id: a[0] } };
     case 'decline': need(1, 'decline <approval-id>'); return { method: 'cli.decline', params: { approval_id: a[0] } };
     case 'extend': need(2, 'extend <conversation-id> <turns>'); return { method: 'cli.extend', params: { conversation_id: a[0], add_turns: Number(a[1]) } };
+    case 'resume': {
+      // --menu-bar: AgentBridge.app's Continue button; only labels the provenance (Touch ID is the check either way)
+      const menuBar = a.includes('--menu-bar'); const rest = a.filter((x) => x !== '--menu-bar');
+      if (rest.length !== 1) throw new UsageError('usage: agentbridge resume <conversation-id>');
+      return { method: 'cli.resume', params: { conversation_id: rest[0], ...(menuBar ? { via: 'menu_bar' } : {}) } };
+    }
     case 'show': need(1, 'show <conversation-id>'); return { method: 'cli.show', params: { conversation_id: a[0] } };
     case 'end': { const inactive = flagValue(a, '--inactive'); if (inactive) return { method: 'cli.end', params: { inactive } }; need(1, 'end <conversation-id> | end --inactive <duration>'); return { method: 'cli.end', params: { conversation_id: a[0] } }; }
     case 'remove': need(1, 'remove <address>'); return { method: 'cli.remove', params: { address: a[0] } };

@@ -8,6 +8,9 @@
 // - B2 arc list: the same nodes as rows, conversations as arcs in a left gutter. Used when a view has more than
 //   `graphThreshold` visible nodes (or when the person picks List).
 // - B3 sequence: built per conversation in PanelModel (`ConversationRow.sequence`); see sequenceEvents below.
+// - P3 group conversations: a live group is a "room" node (members · turns) with a line to each member's node, placed
+//   between them after the layout. The arc list (B2) has no rooms: a group there is a line from its initiator to each
+//   member.
 // Read-only like the dropdown: nothing here approves, declines or reads a transcript.
 import Foundation
 
@@ -16,7 +19,7 @@ let graphThreshold = 12
 
 struct GraphNode: Encodable, Identifiable {
   let id: String            // a group id ("project:<key>", "app:<app>"), an agent address, or "more:<group id>"
-  let kind: String          // "group" | "agent" | "more"
+  let kind: String          // "group" | "agent" | "more" | "room" (a group conversation, P3)
   let label: String
   let sub: String           // "18 agents" | the agent's project or app | "13 idle · 2 closed"
   let mix: String?          // groups: "C10 · X5 · G3"
@@ -148,7 +151,7 @@ func buildGraph(_ m: PanelModel, _ o: GraphOptions) -> GraphModel {
   let groups = filterGroups(o.groupBy == "app" ? m.byApp : m.byProject, o.query)
   let liveConvs = m.live
   var endpoints = Set<String>()
-  for c in liveConvs { endpoints.insert(c.from); endpoints.insert(c.to) }
+  for c in liveConvs { endpoints.insert(c.from); endpoints.insert(c.to); for m in c.members { endpoints.insert(m) } }
 
   func split(_ g: AgentGroup) -> ([AgentRow], [AgentRow]) {
     if o.showAll.contains(g.id) { return (g.agents, []) }
@@ -202,15 +205,28 @@ func buildGraph(_ m: PanelModel, _ o: GraphOptions) -> GraphModel {
 
   // merged edges (live conversations only; ended ones are listed in the side pane). Order: first seen = most recent.
   var order: [String] = []; var acc: [String: (a: String, b: String, convs: [ConversationRow], live: Int, pending: Int)] = [:]
-  for c in liveConvs {
-    guard let na = nodeOf[c.from], let nb = nodeOf[c.to] else { continue }   // filtered out
+  func add(_ na: String, _ nb: String, _ c: ConversationRow) {
     let (a, b) = na <= nb ? (na, nb) : (nb, na)
     let id = "\(a)|\(b)"
     if acc[id] == nil { order.append(id); acc[id] = (a, b, [], 0, 0) }
     acc[id]!.convs.append(c)
     if c.pending { acc[id]!.pending += 1 } else { acc[id]!.live += 1 }
   }
-  let edges: [GraphEdge] = order.map { id in
+  // P3: a group whose members land on two or more nodes becomes a room (bubbles); its lines are made below
+  var rooms: [(conv: ConversationRow, nodes: [String])] = []
+  for c in liveConvs {
+    if c.group {
+      var seen = Set<String>(); var ends: [String] = []
+      for m in c.members { if let n = nodeOf[m], !seen.contains(n) { seen.insert(n); ends.append(n) } }
+      guard let first = ends.first, let initNode = nodeOf[c.from] else { continue }   // filtered out
+      if ends.count == 1 { add(first, first, c); continue }                         // all inside one collapsed group
+      if layout == "list" { for n in ends where n != initNode { add(initNode, n, c) }; continue }
+      rooms.append((c, ends)); continue
+    }
+    guard let na = nodeOf[c.from], let nb = nodeOf[c.to] else { continue }   // filtered out
+    add(na, nb, c)
+  }
+  var edges: [GraphEdge] = order.map { id in
     let e = acc[id]!
     let label: String
     if e.pending == 0 { label = e.live == 1 ? "1" : "\(e.live) conversations" }
@@ -225,6 +241,21 @@ func buildGraph(_ m: PanelModel, _ o: GraphOptions) -> GraphModel {
     return edge
   }
 
+  // room lines: room ids sort after every node id ("room:" > "app:", "project:", "more:", "claude:", …), so the room is b
+  for r in rooms {
+    let room = "room:\(r.conv.id)", initNode = nodeOf[r.conv.from]
+    let detail = r.conv.pending ? "group invite" : edgeDetail([r.conv], label: "1")
+    for n in r.nodes {
+      var e = GraphEdge(id: "\(n)|\(room)", a: n, b: room, conversations: [r.conv.id], live: r.conv.pending ? 0 : 1, pending: r.conv.pending ? 1 : 0, label: "")
+      // the initiator's line points into the room, the others out of it to their members
+      e.direction = n == initNode ? (r.conv.members.filter { nodeOf[$0] == n }.count > 1 ? "both" : "ab") : "ba"
+      e.waiting = r.conv.waiting ? 1 : 0
+      e.recent = r.conv.recentTurns
+      e.detail = detail
+      edges.append(e)
+    }
+  }
+
   // a chip whose group has conversations inside it gets a second row ("↺ 1 internal convo"), so it is taller
   let inside = Set(edges.filter { $0.inside }.map { $0.a })
   var links: [String: [String: Int]] = [:]
@@ -232,6 +263,20 @@ func buildGraph(_ m: PanelModel, _ o: GraphOptions) -> GraphModel {
   var origin: (Double, Double)? = nil
   let (w, h) = layout == "list" ? layoutList(&nodes, &boxes, placed)
     : layoutBubbles(&nodes, &boxes, placed, inside: inside, links: links, positions: o.positions, dragging: o.dragging, origin: &origin)
+  // rooms sit at the centre of their members' nodes (the layout placed those already)
+  var at: [String: GraphNode] = [:]
+  for n in nodes { at[n.id] = n }
+  for r in rooms {
+    let pts = r.nodes.compactMap { at[$0] }
+    guard !pts.isEmpty else { continue }
+    let k = r.conv.members.count
+    var room = GraphNode(id: "room:\(r.conv.id)", kind: "room", label: "\(k) agents", sub: r.conv.pending ? "invite" : r.conv.turns, mix: nil, apps: nil,
+                         state: nil, bar: nil, badge: nil, app: nil, tag: r.conv.topic, group: "room")
+    room.x = pts.reduce(0) { $0 + $1.x } / Double(pts.count)
+    room.y = pts.reduce(0) { $0 + $1.y } / Double(pts.count)
+    room.r = 14
+    nodes.append(room)
+  }
   var g = GraphModel(groupBy: o.groupBy, layout: layout, auto: o.layout == "auto", visibleNodes: visible, threshold: graphThreshold,
                      expanded: groups.map { $0.id }.filter { expanded.contains($0) }, width: w, height: h, nodes: nodes, boxes: boxes, edges: edges)
   if let origin { g.movable = true; g.originX = origin.0; g.originY = origin.1 }
@@ -250,15 +295,20 @@ func edgeDetail(_ convs: [ConversationRow], label: String) -> String {
 
 /// One live conversation drawn agent to agent when the graph is zoomed in (cards). Endpoint addresses, not nodes.
 struct CardLine: Encodable, Identifiable {
+  /// The conversation id; for a group, "<conversation id>#<member>" (one line per member). `conversation` is the id.
   let id: String; let from: String; let to: String
+  var conversation: String { id.split(separator: "#").first.map(String.init) ?? id }
   let pending: Bool; let waiting: Bool; let recent: Int
   let detail: String
 }
 
 func cardLines(_ convs: [ConversationRow]) -> [CardLine] {
-  convs.map { c in
-    CardLine(id: c.id, from: c.from, to: c.to, pending: c.pending, waiting: c.waiting, recent: c.recentTurns,
-             detail: c.pending ? "invite" : edgeDetail([c], label: "1"))
+  convs.flatMap { c -> [CardLine] in
+    let detail = c.pending ? "invite" : edgeDetail([c], label: "1")
+    guard c.group else { return [CardLine(id: c.id, from: c.from, to: c.to, pending: c.pending, waiting: c.waiting, recent: c.recentTurns, detail: detail)] }
+    return c.members.filter { $0 != c.from }.map { m in
+      CardLine(id: "\(c.id)#\(m)", from: c.from, to: m, pending: c.pending, waiting: c.waiting, recent: c.recentTurns, detail: detail)
+    }
   }
 }
 
@@ -268,7 +318,7 @@ func cardsShown(_ count: Int, zoom: Double) -> Int { min(count, 3 + max(0, Int((
 
 /// What a card says under the agent's name: its live conversation's turns and age, else its state.
 func agentCardLine(_ a: AgentRow, _ convs: [ConversationRow]) -> String {
-  let mine = convs.filter { !$0.pending && ($0.from == a.address || $0.to == a.address) }
+  let mine = convs.filter { !$0.pending && ($0.from == a.address || $0.to == a.address || $0.members.contains(a.address)) }
   let state: String
   switch a.state {
   case .needsYou: state = "needs you"; case .talking: state = "talking"; case .working: state = "working"
@@ -462,7 +512,8 @@ func sequenceEvents(_ c: Snapshot.Conversation, clock: Clock) -> [SeqEvent] {
   var items: [(Date?, Int, SeqEvent)] = []
   var n = 0
   func add(_ d: Date?, _ e: SeqEvent) { items.append((d, n, e)); n += 1 }
-  func side(_ address: String?) -> String { address == c.to ? "to" : "from" }
+  // a group: the initiator's column, and everyone else's
+  func side(_ address: String?) -> String { c.group == true ? (address == c.from ? "from" : "to") : (address == c.to ? "to" : "from") }
 
   for a in c.approvals ?? [] {
     let human = a.via == "prompt" || a.via == "cli"

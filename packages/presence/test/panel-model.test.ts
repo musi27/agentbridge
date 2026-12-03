@@ -14,7 +14,7 @@ interface Row { address: string; name: string; badge: string; state: string; tag
 interface Group { id: string; label: string; count: number; collapsed: boolean; bar: Record<string, number>; agents: Row[] }
 interface Model {
   status: string; message?: string; icon_count: number; agent_count: number; closed_agents: number; show_search: boolean;
-  status_short: string; status_long: string; warnings: string[]; incomplete: boolean;
+  status_short: string; status_long: string; warnings: Array<{ text: string; detail?: string }>; incomplete: boolean;
   needs_you: Array<{ kind: string; verb: string; target: string; meta: string; context: string; copy: string; copy_label: string; detail: string }>;
   live: Array<{ topic: string; pair: string; turns: string; mark: string; approvals: string[] }>;
   ended: Array<{ topic: string; ended: string }>;
@@ -45,7 +45,8 @@ test('50 agents: needs-you lines, icon count, search, status line', async (t) =>
   assert.match(m.needs_you[0]!.detail, /grok:scout invites codex:trailmap · “app-store keyword trends” · 4 turns/);
   // the short grey second line: what it's about
   assert.deepEqual(m.needs_you.map((n) => n.context), ['“app-store keyword trends” · from grok:scout', '1 message waiting for its first prompt']);
-  assert.deepEqual(m.warnings, ['Claude Code may not ask before shell commands in these sessions: harbor perf']);
+  // one line; the names are its tooltip
+  assert.deepEqual(m.warnings, [{ text: '1 session may run shell commands without asking', detail: 'Claude Code may not ask before shell commands in these sessions:\nharbor perf' }]);
 });
 
 test('50 agents: conversations are topic first, with who approved, how and when', async (t) => {
@@ -149,4 +150,29 @@ test('an agent asked only for more turns is tagged "more turns?", not "invited"'
   // an invite waiting on the same agent as well: "invited" wins (it's the one that needs a yes to start)
   snap.needs_you = [extend, { ...extend, approval_id: '01JAPPINV', kind: 'accept', from: 'codex:ledgerly', to: 'claude:harbor', conversation_id: '01JINV', topic: 'shared auth client' }];
   assert.equal(tagOf(await model(snap), 'claude:harbor').tag, 'invited');
+});
+
+test('M3: a paused Grok-started group is a "Needs you" row with Continue and End, mapped to fixed CLI arguments', async (t) => {
+  if (skip) return t.skip(skip);
+  const id = '01JDGROUP00000000000000001';
+  const s = small() as { needs_you: unknown[] };
+  s.needs_you = [
+    { type: 'group_paused', conversation_id: id, initiator: 'grok:researcher', members: ['grok:researcher', 'codex:auth', 'claude:harbor'], paused_after: 10, held: 2, paused_at: NOW, actions: ['resume', 'end', 'self_destruct'] },
+    // held by the loop guard: covered by the group row, not "Type in codex:auth"
+    { type: 'held_messages', agent: 'codex:auth', hold: 'loop_guard', count: 1, text: '1 message held' },
+    // an id that could be read as an option never becomes a button
+    { type: 'group_paused', conversation_id: '--home=/tmp/x', initiator: 'grok:scout', members: ['grok:scout', 'claude:harbor'], paused_after: 10, held: 0, paused_at: NOW, actions: ['resume'] },
+  ];
+  const m = await model(s) as unknown as { icon_count: number; needs_you: Array<{ kind: string; verb: string; target: string; meta: string; context: string; copy: string; notification: { title: string; body: string }; actions: Array<{ verb: string; target: string; label: string; args: string[] | null }> }> };
+  assert.equal(m.icon_count, 2);
+  assert.deepEqual(m.needs_you.map((n) => n.kind), ['group_paused', 'group_paused']);
+  const r = m.needs_you[0]!;
+  assert.deepEqual([r.verb, r.target, r.meta, r.context, r.copy], ['Group paused:', 'grok:researcher', '2 held', 'with codex:auth, harbor · after 10 in a row', `agentbridge resume ${id}`]);
+  assert.deepEqual(r.actions.map((a) => [a.label, a.args]), [['Continue…', ['resume', id, '--menu-bar']], ['End…', ['end', id]]]);
+  assert.deepEqual(m.needs_you[1]!.actions, []);
+  // the desktop notification: the agent's name and counts only; nothing about held messages when there are none
+  assert.deepEqual(m.needs_you.map((n) => n.notification), [
+    { title: "Continue researcher's group?", body: 'Paused after 10 messages, 2 held.' },
+    { title: "Continue scout's group?", body: 'Paused after 10 messages.' },
+  ]);
 });

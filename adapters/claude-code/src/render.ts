@@ -3,7 +3,7 @@
 // bridge did not generate itself (topics, bodies, folders, summaries, and any unknown field) goes inside an
 // `ab-untrusted-<nonce>` block after nonce escaping, so remote text can never produce a genuine tag or pass as
 // bridge output. Fail-safe: a string under a key not listed as bridge-generated is treated as untrusted.
-import { ULID_RE, escapeNonce } from '@agentbridge/protocol';
+import { APPROVAL_PEER_RE, ULID_RE, escapeNonce } from '@agentbridge/protocol';
 import type { ToolResult } from '@agentbridge/protocol';
 
 const ADDRESS_RE = /^(claude|grok|fake|codex):[A-Za-z0-9_-]{1,64}$/;
@@ -60,6 +60,8 @@ function renderObject(o: Out, obj: Record<string, unknown>, path: string): void 
   for (const [k, v] of Object.entries(obj)) {
     if (v === undefined) continue;
     if (scalarOk(k, v)) plain.push(`${safeKey(k)}=${String(v)}`);
+    // a group's member list: addresses only, so plain
+    else if (k === 'members' && Array.isArray(v) && v.length > 0 && v.every((x) => typeof x === 'string' && ADDRESS_RE.test(x))) plain.push(`members=${v.join(',')}`);
     else rest.push([k, v]);
   }
   if (plain.length) o.plain(`${path}${plain.join(' ')}`);
@@ -112,8 +114,12 @@ export function renderToolResult(r: ToolResult, nonce: string, host: 'claude' | 
   if (r.warning) o.plain(`Warning: ${r.warning}`);
   if (r.approval) {
     const a = r.approval;
-    o.plain(`approval: approval_id=${a.approval_id} kind=${a.kind} peer=${a.peer} direction=${a.direction} turn_limit=${a.turn_limit}`);
-    const by = a.direction === 'incoming' ? `written by ${a.peer}, untrusted` : 'as given, untrusted';
+    // a group's peer is a member list (with spaces): quoted, and only when it has the bridge's own shape
+    const group = a.peer.includes(' ');
+    const peer = !APPROVAL_PEER_RE.test(a.peer) ? '<invalid>' : group ? `"${a.peer}"` : a.peer;
+    o.plain(`approval: approval_id=${a.approval_id} kind=${a.kind} peer=${peer} direction=${a.direction} turn_limit=${a.turn_limit}`);
+    if (group) o.plain('This is a group conversation: pass peer exactly as the text between the quotes, without them.');
+    const by = a.direction === 'incoming' ? `written by ${group ? a.peer.split(' ')[0] : a.peer}, untrusted` : 'as given, untrusted';
     o.untrusted(`approval topic (${by}; pass it exactly):`, a.topic);
   }
   if (r.candidates?.length) {

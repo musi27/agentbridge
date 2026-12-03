@@ -62,6 +62,8 @@ test('usage and protocol errors: exit 2 with a JSON error, nothing on stderr', a
     [['bogus'], '{}', 'unknown_subcommand'],
     [['presence'], 'not json', 'bad_request'],
     [['presence'], '[1,2]', 'bad_request'],
+    [['notify'], '{}', 'bad_request'],
+    [['notify'], '{"title":"","body":"b"}', 'bad_request'],
     [['presence'], '{}', 'bad_request'],
     [['presence'], '{"reason":""}', 'bad_request'],
     [['presence'], '{"reason":5}', 'bad_request'],

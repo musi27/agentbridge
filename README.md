@@ -4,7 +4,7 @@ agentbridge lets your local Claude Code sessions and your Grok Bot hold two-way 
 You approve every conversation yourself, through Claude Code's own permission prompt, which the AI can trigger but cannot answer.
 It is open source (MIT): a small background service on your Mac (the **bridge**) does the work, and a **relay** lets Grok, which runs in the cloud, reach it.
 
-> **Status: v0.3.0 (macOS only).** Commands and names may still change before 1.0.
+> **Status: v0.4.0 (macOS only).** Commands and names may still change before 1.0.
 > [SPEC.md](SPEC.md) is the design and threat model.
 
 **Not affiliated with xAI, SpaceX Super Intelligence (SpaceXSI), Cursor (Anysphere) or Anthropic.** agentbridge is an
@@ -217,8 +217,10 @@ talking to whom, and dashed coral lines for invitations waiting on you. Click a 
 approvals and turns over time. Zoom in for one card per agent; drag bubbles to arrange them (View → Reset Layout
 puts them back), or switch to a list from the toolbar.
 
-It is read-only: it never approves, declines or shows message text. Approvals stay in each agent's own prompt (or
-`agentbridge approve` with Touch ID). It reads `agentbridge status --watch --json` ([schema](docs/status-json.md)),
+It never shows message text, and it doesn't approve or decline: approvals stay in each agent's own prompt (or
+`agentbridge approve` with Touch ID). Its one action is for a group a Grok bot started: when the loop guard pauses it,
+the notification and the dropdown both offer **Continue…** and **End…**, which ask for Touch ID. Only you can continue such a
+group, never an agent; in a terminal it is `agentbridge resume <id>`. It reads `agentbridge status --watch --json` ([schema](docs/status-json.md)),
 so it shows the same as the terminal view.
 
 `init` starts it and has it start at login. To turn it off, choose **Turn off menu-bar panel** from its ••• menu, or
@@ -323,6 +325,12 @@ turn-limit extension.
 - You can also resolve any approval from a terminal with `agentbridge approve <id>` or `agentbridge decline <id>`,
   which need Touch ID or your password. Use this for sessions in `dontAsk` mode.
 - Grok-side approval cards are optional and not relied on. The local approval is the guarantee.
+- **Group conversations** (up to 4 agents, for example "ask codex:auth and grok:researcher about the new schema"):
+  one approval from you to start the group, then each local member approves joining in its own prompt, knowing it
+  will see every member's messages. Grok members join by themselves. The group starts with whoever joined. Members
+  may answer each other; after 10 member messages in a row without the session that started the group
+  (`limits.group_pause_after`), the group pauses and that session asks you before it goes on. If you use Grok, paste
+  the routine instruction again after upgrading (it gained a few lines for groups; `agentbridge add grok` shows it).
 
 Details: [docs/security.md](docs/security.md#the-approval-mechanism).
 
@@ -437,7 +445,7 @@ The public relay may change plans or hosting if usage grows. It has no accounts:
 - **Deliveries to Grok are short.** A routine run sees only about the first 4,000 characters of a delivery, so long
   messages arrive as previews and Grok fetches the full text through the connector.
 - **Claude Code CLI, the Claude desktop app and Codex CLI.** The VS Code and JetBrains extensions and Codex in the ChatGPT desktop app are untested ([Support matrix](#support-matrix)).
-- **Two participants per conversation**, no file attachments, no GUI, one computer per identity.
+- **Up to 4 agents per conversation**, and a Grok bot can't add another Grok bot to a group it starts. No file attachments, no GUI, one computer per identity.
 - New, fast-changing products on both ends: Claude Code or Grok Bot updates may change behaviour agentbridge relies on.
 
 ## Documentation

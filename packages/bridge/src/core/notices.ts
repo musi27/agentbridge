@@ -11,16 +11,26 @@ function make(code: string, severity: Severity, parts: NoticePart[]): OutboundNo
 
 const topicPart = (author: string, topic: string): NoticePart => untrusted(`Topic (written by ${author}, untrusted):`, sanitizeLabel(topic));
 
-export interface InviteOpts { facts: ApprovalFacts; conversationId: string; autoModeWarning: boolean; dontAsk: boolean; codex?: boolean }
+export interface InviteOpts {
+  facts: ApprovalFacts; conversationId: string; autoModeWarning: boolean; dontAsk: boolean; codex?: boolean;
+  /** Group invite (§7.4 E): who invites, and the other members (full addresses). */
+  group?: { inviter: string; others: readonly string[]; /** A Grok-started group (§7.4 F): its loop-guard pause, which only the user lifts. */ remotePauseAfter?: number };
+}
 
 /** §8.1 invite notice: approval facts, topic in an untrusted block, the exact confirm/decline instructions. */
 export function inviteNotice(o: InviteOpts): OutboundNotice {
   const f = o.facts;
+  const g = o.group;
+  // a group's peer is a member list with spaces: quoted, so where it ends is clear
+  const peer = g ? `"${f.peer}"` : f.peer;
   const parts: NoticePart[] = [
-    trusted(`${f.peer} wants to start a conversation (turn limit ${f.turn_limit}).`),
-    topicPart(f.peer, f.topic),
+    trusted(g
+      ? `${g.inviter} wants to start a group conversation with you${g.others.length ? ` and ${g.others.join(', ')}` : ' (the other invited members declined)'} (turn limit ${f.turn_limit}, shared by everyone). In a group, you will see messages from all members (${[g.inviter, ...g.others].join(', ')}), and every message you send goes to all of them.`
+      : `${f.peer} wants to start a conversation (turn limit ${f.turn_limit}).`),
+    ...(g?.remotePauseAfter !== undefined ? [trusted(`${g.inviter} is a Grok bot: it started this group from outside this computer, through the relay. After ${g.remotePauseAfter} messages in a row the group pauses, and only the user can continue it, on this computer. Any member can leave the group; it ends for everyone when ${g.inviter} ends it or the last other member leaves.`)] : []),
+    topicPart(g ? g.inviter : f.peer, f.topic),
     // Codex's prompt shows only the first three arguments by name, so a Codex session also passes the display copies.
-    trusted(`To accept, call bridge_confirm with: ${o.codex ? `about=<the topic exactly as above>, agent=${f.peer}, allowed_turns=${f.turn_limit}, ` : ''}approval_id=${f.approval_id}, kind=${f.kind}, peer=${f.peer}, direction=${f.direction}, topic=<exactly as above>, turn_limit=${f.turn_limit}.`),
+    trusted(`To accept, call bridge_confirm with: ${o.codex ? `about=<the topic exactly as above>, agent=${peer}, allowed_turns=${f.turn_limit}, ` : ''}approval_id=${f.approval_id}, kind=${f.kind}, peer=${peer}, direction=${f.direction}, topic=<exactly as above>, turn_limit=${f.turn_limit}.${g ? ' The peer is the text between the quotes, without them.' : ''}`),
     trusted(`To decline, call bridge_decline(conversation_id=${o.conversationId}).`),
   ];
   if (o.autoModeWarning) parts.push(trusted(AUTO_MODE_WARNING));
@@ -99,9 +109,11 @@ const FAILURE_TEXT: Partial<Record<string, string>> = {
   too_large: 'it is too large',
 };
 
-export function deliveryFailedNotice(recipient: string, reason: string, detail?: string): OutboundNotice {
+export function deliveryFailedNotice(recipient: string, reason: string, detail?: string, group = false): OutboundNotice {
   const why = FAILURE_TEXT[reason] ?? 'delivery failed';
-  const parts: NoticePart[] = [trusted(`A message to ${recipient} could not be delivered: ${why}. It did not use a turn; you may send it again.`)];
+  // in a group the message may still have reached the other members (it then keeps its turn)
+  const parts: NoticePart[] = [trusted(group ? `Your group message could not be delivered to ${recipient}: ${why}. The other members still received it.`
+    : `A message to ${recipient} could not be delivered: ${why}. It did not use a turn; you may send it again.`)];
   if (detail) parts.push(untrusted('Details reported by the delivery adapter (untrusted):', truncateChars(sanitizeLabel(detail, 300), 300)));
   return make('delivery_failed', 'error', parts);
 }
@@ -117,7 +129,8 @@ export function refusedNotice(code: 'not_allowed' | 'rate_limited', peer: string
 }
 
 export interface SummaryInput {
-  conversationId: string; a: string; b: string; topic: string; turnsUsed: number; turnLimit: number; durationMs: number; reason: EndReason;
+  /** The initiator first (it wrote the topic). A group lists every member who joined. */
+  conversationId: string; participants: readonly string[]; topic: string; turnsUsed: number; turnLimit: number; durationMs: number; reason: EndReason;
   last: Array<{ from: string; body: string }>;
 }
 
@@ -125,8 +138,8 @@ export interface SummaryInput {
 export function endSummaryNotice(s: SummaryInput): OutboundNotice {
   const mins = Math.max(0, Math.round(s.durationMs / 60_000));
   const parts: NoticePart[] = [
-    trusted(`Conversation ended (${s.reason.replaceAll('_', ' ')}). Participants: ${s.a}, ${s.b}. Turns used: ${s.turnsUsed}/${s.turnLimit}. Duration: ${mins} min.`),
-    topicPart(s.a, s.topic),
+    trusted(`Conversation ended (${s.reason.replaceAll('_', ' ')}). Participants: ${s.participants.join(', ')}. Turns used: ${s.turnsUsed}/${s.turnLimit}. Duration: ${mins} min.`),
+    topicPart(s.participants[0] ?? 'another agent', s.topic),
   ];
   for (const m of s.last) parts.push(untrusted(`Last message from ${m.from} (untrusted):`, preview(m.body, LAST_MESSAGE_CHARS))); // word boundary + "…" (e2e run 1)
   parts.push(trusted(`Full transcript: bridge_get_transcript(conversation_id=${s.conversationId}) or agentbridge show ${s.conversationId}.`));
@@ -145,3 +158,61 @@ export const relayExpiredNotice = (count: number): OutboundNotice =>
 
 export const approvalsDroppedNotice = (): OutboundNotice =>
   make('bridge_restarted', 'warning', [trusted('The agentbridge service restarted. Pending approvals were dropped; ask again if still needed.')]);
+
+// ---------- group conversations (§6.7, §7.4 E) ----------
+
+/** To the initiator once every invitation is answered and the group starts (AP4: with whoever accepted). */
+export function groupStartedNotice(joined: readonly string[], declined: readonly string[]): OutboundNotice {
+  const parts: NoticePart[] = [trusted(`The group conversation started with ${joined.join(', ')}. Your first message was delivered to ${joined.length === 1 ? 'it' : 'all of them'}.`)];
+  if (declined.length) parts.push(trusted(`${declined.join(', ')} did not join (declined or did not answer in time) and will get no messages from this group.`));
+  return make('group_started', 'info', parts);
+}
+
+/** To the initiator when no invited member joined: the group ends before it starts. */
+export const groupDeclinedNotice = (declined: readonly string[]): OutboundNotice =>
+  make('declined', 'info', [trusted(`Nobody joined the group conversation (${declined.join(', ')} declined or did not answer in time); it ended.`)]);
+
+/** To each member with the first message: who is in the group and how it works. */
+export function groupWelcomeNotice(initiator: string, members: readonly string[], auto: boolean): OutboundNotice {
+  return make('group_joined', 'info', [trusted(`${auto ? 'An auto-mode allow rule accepted this group conversation for you. ' : ''}Group conversation started by ${initiator}. Members: ${members.join(', ')}. Every message in it goes to every member, and anyone may answer. Its first message follows.`)]);
+}
+
+export const memberLeftNotice = (who: string, why: 'left' | 'gone'): OutboundNotice =>
+  make('member_left', 'info', [trusted(why === 'gone' ? `${who} no longer exists and left the group conversation; it gets no further messages.` : `${who} left the group conversation; it gets no further messages.`)]);
+
+/**
+ * L3 loop guard (§6.7): to the initiator when members have sent K messages in a row without it. Resuming is a chat
+ * decision (U2): the bridge can't tell the user's "go on" from the initiator's own, so the notice asks it to check.
+ */
+export function groupPausedNotice(k: number, members: readonly string[]): OutboundNotice {
+  return make('group_paused', 'warning', [
+    trusted(`The group conversation paused: its members (${members.join(', ')}) sent ${k} messages in a row without you. Their further messages are held and nobody receives them.`),
+    trusted('Tell the user that the group paused. Send the next message in this conversation (it resumes the group and releases the held messages) only if the user says to continue; otherwise end the conversation.'),
+  ]);
+}
+
+/**
+ * L3 in a Grok-started group (§6.7, design §7.3): no agent can resume it, not even its Grok initiator, so every member
+ * hears of the pause, and the user sees a notification on the Mac.
+ */
+export function groupPausedForUserNotice(k: number, members: readonly string[]): OutboundNotice {
+  return make('group_paused', 'warning', [
+    trusted(`The group conversation paused after ${k} messages in a row (members: ${members.join(', ')}). It was started by a Grok bot, so no agent can resume it: only the user can continue it, on their computer. Until then further messages are held and nobody receives them.`),
+    trusted('Tell the user that the group paused. Any member can end its part with bridge_end_conversation; the initiator ending it ends it for everyone.'),
+  ]);
+}
+
+/**
+ * M3 (§6.7): to every member when the user continued a paused Grok-started group on their computer (Touch ID). It rides
+ * with the member's first released message where there is one. No agent can have caused it.
+ */
+export function groupResumedNotice(k: number, released: number): OutboundNotice {
+  return make('group_resumed', 'info', [
+    trusted(`The user continued this group conversation on their computer.${released ? ` ${released === 1 ? 'The message' : `The ${released} messages`} held during the pause ${released === 1 ? 'is' : 'are'} delivered now, in order.` : ''} The count starts again: after ${k} more messages in a row it pauses again.`),
+  ]);
+}
+
+/** The send result while the loop guard holds a member's message (`initiator` null: a Grok-started group). */
+export const loopGuardHint = (initiator: string | null): string => initiator === null
+  ? 'held: the group paused after too many messages in a row; only the user can continue it, on their computer. Any member can leave with bridge_end_conversation; the initiator ending it ends it for everyone'
+  : `held: the group paused after too many messages in a row without ${initiator}; your message is delivered when ${initiator} writes again`;
