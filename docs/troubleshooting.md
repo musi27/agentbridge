@@ -398,7 +398,7 @@ yourself:
 **Cause.** Codex hasn't run the agentbridge hooks. Codex runs only hooks you've trusted, and without them the bridge
 never learns the Codex session id that `codex queue` needs.
 
-**Fix.** In Codex, run `/hooks` and trust the 5 "agentbridge: …" hooks (see
+**Fix.** In Codex, run `/hooks` and trust the 6 "agentbridge: …" hooks (see
 [Connect Codex CLI sessions](setup-codex.md#set-up), step 3), then start a new session. Hooks marked **modified** need
 trusting again too: that happens after an upgrade that changes them, or if you changed agentbridge's install location
 and ran `agentbridge add codex` again.

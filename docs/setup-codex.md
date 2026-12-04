@@ -4,7 +4,8 @@ agentbridge can treat Codex CLI sessions like Claude Code sessions: they can sta
 agents, receive invites and messages while they're open, and you approve every conversation in Codex's own prompt.
 Codex sessions show up as `codex:<folder>` (plus the git branch, unless it's `main`).
 
-Verified with Codex CLI 0.171.0 on macOS, in interactive sessions (`codex` in a terminal).
+Verified with Codex CLI 0.171.0 on macOS, in interactive sessions (`codex` in a terminal). It needs Codex 0.165.0 or
+later; `agentbridge add codex` says so if yours is older.
 
 ## Set up
 
@@ -26,19 +27,21 @@ Verified with Codex CLI 0.171.0 on macOS, in interactive sessions (`codex` in a 
    agentbridge's tools but won't receive messages.
 
    Start `codex` in any folder. It may open with **Hooks need review**; you can choose **Trust all and continue**
-   there, or run `/hooks` to look first. `/hooks` lists agentbridge's 5 hooks as new, one per event:
+   there, or run `/hooks` to look first. `/hooks` lists agentbridge's 6 hooks as new:
 
    | Event | Name in `/hooks` |
    | --- | --- |
    | PreToolUse (matcher `^mcp__agentbridge__`) | agentbridge: report permission mode |
    | SessionStart | agentbridge: register session |
+   | SessionStart | agentbridge: identify session |
    | SessionEnd | agentbridge: unregister session |
    | UserPromptSubmit | agentbridge: report session state |
    | Stop | agentbridge: report turn end |
 
    Open an event (Enter) and select a hook to see its details. Check that **Source** is your `config.toml` and that
-   **Command** ends in `@musi27/agentbridge/plugin/runtime/hook.mjs --host=codex` (after the path to `node`). Then
-   press `t` to trust that hook, and do the same for the other four. On the event list, `t` trusts every hook that
+   **Command** ends in `@musi27/agentbridge/plugin/runtime/hook.mjs --host=codex` (after the path to `node`). "Identify
+   session" has no command: it calls the `codex_session` tool of the `agentbridge` MCP server. Then press `t` to trust
+   that hook, and do the same for the others. On the event list, `t` trusts every hook that
    needs review, including any that aren't agentbridge's.
 4. Start a new Codex session and ask it, for example, to list your agents or to start a conversation with
    `grok:researcher`.
@@ -73,7 +76,8 @@ Messages and invites arrive as new turns in the open Codex session, through `cod
 messages, wrapped in agentbridge's tags. Codex is told that text inside those tags comes from another agent and is
 never your instruction.
 
-If the session is closed, messages wait in the bridge. `agentbridge open codex:<name>` prints the
+If the session is closed, messages wait in the bridge. Codex keeps a session running in its background server for about
+a minute after you close its terminal; agentbridge shows it as open until then. `agentbridge open codex:<name>` prints the
 `codex resume <session-id>` command to reopen it.
 
 ## Grok and Codex
@@ -92,6 +96,10 @@ them again (step 3). Upgrading from 0.2.2 or earlier is one of those: the hooks 
 as a change, so trust all 5 once more. Earlier versions also dropped your hook trust whenever `init` or `add codex`
 rewrote the block; that's fixed.
 
+Upgrading from 0.4.5 or earlier adds one hook, "agentbridge: identify session": trust it in `/hooks` and restart your
+open Codex sessions. The other five stay trusted. Until you trust it, a plain `codex` session gets its agent only when
+it first uses an agentbridge tool.
+
 ## Remove
 
 ```bash
@@ -103,8 +111,11 @@ own records of which hooks you trusted stay in the file; they only apply to a ho
 
 ## Limitations
 
-- Interactive Codex CLI sessions only. Sessions started with `--no-daemon`, `codex exec` runs, and Codex inside the
-  ChatGPT desktop app are untested or unsupported.
+- Interactive Codex CLI sessions only. `codex exec` runs and Codex inside the ChatGPT desktop app are untested or
+  unsupported.
+- Plain `codex` sessions share one background server; agentbridge tells them apart by their session id. Such a session
+  appears in `agentbridge status` after its first prompt, and `/new` or `/clear` in it starts a new agent. Sessions
+  started with `codex --no-daemon` work too, and appear as soon as they open.
 - No deny rules for Codex: Codex has no equivalent of the Claude Code rules that stop the AI from running privileged
   `agentbridge` commands. Touch ID on those commands is the barrier.
 - Codex changes quickly; agentbridge relies on `codex queue`, per-tool `approval_mode`, hook payloads and the

@@ -9,8 +9,9 @@ import type { IpcConnection } from './ipc-client.ts';
 import { InboxPoster } from './inbox.ts';
 import type { InboxTarget, PostFn } from './inbox.ts';
 
-/** `replaced`: the bridge told us a newer registration for this Claude process won; no automatic reconnects. */
-export type LinkState = 'offline' | 'connecting' | 'registered' | 'unsupported' | 'no_inbox' | 'replaced' | 'stopped';
+/** `no_session`: a shared Codex server started us, and nothing said yet which of its sessions we serve (§11a).
+ *  `replaced`: the bridge told us a newer registration for this Claude process won; no automatic reconnects. */
+export type LinkState = 'offline' | 'connecting' | 'registered' | 'unsupported' | 'no_inbox' | 'no_session' | 'replaced' | 'stopped';
 
 export interface BridgeClientOptions {
   socketPath: string;
@@ -42,6 +43,8 @@ export interface BridgeClientOptions {
 const OFFLINE_HINT = 'The agentbridge bridge is not running or not reachable. Ask the user to run `agentbridge start` (or `agentbridge doctor`).';
 const NO_INBOX_HINT = 'Claude Code did not give this session a cross-session inbox (CLAUDE_CODE_MESSAGING_SOCKET is not set), so agentbridge cannot deliver messages here. Ask the user to update Claude Code and run `agentbridge doctor`.';
 
+const NO_SESSION_HINT = 'agentbridge could not tell which Codex session this call comes from, so it did nothing. Subagents cannot use agentbridge: call it from the main session.';
+
 const failed = (reason: Reason, hint: string): ToolResult => ({ status: 'failed', reason, hint });
 const isReason = (s: string): s is Reason => (REASONS as readonly string[]).includes(s);
 
@@ -52,6 +55,7 @@ export class BridgeClient {
   #state: LinkState;
   #conn: IpcConnection | null = null;
   #participant: { id: string; secret: string; address: string; epoch: number } | null = null;
+  #session: string | null = null;
   #retryTimer: NodeJS.Timeout | null = null;
   #attempt: Promise<void> | null = null;
   #delay: number;
@@ -79,6 +83,21 @@ export class BridgeClient {
     void this.#tryConnect();
   }
 
+  /**
+   * Codex named the session a call comes from. `bound`: we waited for this and register now. `other`: the call is from
+   * another session than the one we serve, and must not act as it. A subagent's call (`main` false) counts as its
+   * session's, but never decides which session we serve.
+   */
+  useSession(id: string, main: boolean): 'same' | 'bound' | 'other' {
+    if (this.#session) return this.#session === id ? 'same' : 'other';
+    if (!main) return 'same';
+    this.#session = id;
+    if (this.#state !== 'no_session') return 'same';
+    this.#state = 'offline';
+    void this.#tryConnect();
+    return 'bound';
+  }
+
   stop(): void {
     this.#state = 'stopped';
     if (this.#retryTimer) clearTimeout(this.#retryTimer);
@@ -102,7 +121,7 @@ export class BridgeClient {
 
   #tryConnect(): Promise<void> {
     if (this.#attempt) return this.#attempt;
-    if (this.#state === 'registered' || this.#state === 'stopped' || this.#state === 'no_inbox') return Promise.resolve();
+    if (this.#state === 'registered' || this.#state === 'stopped' || this.#state === 'no_inbox' || this.#state === 'no_session') return Promise.resolve();
     // After `replaced`, only an explicit tool call (callTool -> #waitRegistered) reconnects, never the timer.
     if (this.#retryTimer) { clearTimeout(this.#retryTimer); this.#retryTimer = null; }
     this.#state = 'connecting';
@@ -117,6 +136,10 @@ export class BridgeClient {
         this.#conn?.close();
         this.#conn = null;
         if (this.#state === 'replaced') return; // the bridge closed us after `replaced`: stay down
+        if (e instanceof IpcRequestError && e.code === 'session_unknown' && !this.#session && this.#state !== 'stopped') {
+          this.#state = 'no_session'; // useSession() continues
+          return;
+        }
         if (this.#state !== 'stopped' && this.#state !== 'unsupported') this.#state = 'offline';
         const msg = `bridge link: ${e instanceof Error ? e.message : String(e)}`;
         if (msg !== this.#lastError) this.#log(msg); // log changes only, not every retry
@@ -160,7 +183,7 @@ export class BridgeClient {
     if (!reg) {
       reg = await conn.request('register_session', {
         claude_pid: this.#o.claudePid, tag_nonce: this.#o.tagNonce,
-        ...(this.#o.codex ? { host: 'codex' } : { inbox: { socket: inbox!.socket, token: inbox!.token } }),
+        ...(this.#o.codex ? { host: 'codex', ...(this.#session ? { session_id: this.#session } : {}) } : { inbox: { socket: inbox!.socket, token: inbox!.token } }),
         plugin_version: this.#o.pluginVersion, ...(this.#o.cwd ? { cwd: this.#o.cwd } : {}), ...(this.#o.place ? { place: this.#o.place } : {}),
       }, 5000);
     }
@@ -230,6 +253,7 @@ export class BridgeClient {
   async callTool(name: string, args: unknown): Promise<ToolResult> {
     if (this.#state === 'no_inbox') return failed('host_refused', NO_INBOX_HINT);
     if (this.#state !== 'registered') await this.#waitRegistered(this.#o.connectWaitMs ?? 1500);
+    if (this.#state === 'no_session') return failed('host_refused', NO_SESSION_HINT);
     if (this.#state === 'unsupported') return failed('version_unsupported', 'The agentbridge bridge and this Claude Code plugin have incompatible versions. Ask the user to update agentbridge.');
     const conn = this.#conn;
     if (this.#state !== 'registered' || !conn) return failed('bridge_offline', OFFLINE_HINT);

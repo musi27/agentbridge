@@ -5,8 +5,9 @@ import { IPC_METHODS, renderStandingInstruction } from '@agentbridge/protocol';
 import { CLAUDE_TOOLS } from '@agentbridge/protocol';
 import { CODEX_CONFIRM_DISPLAY, CodexQueuePoster, codexBinary, codexConfirmDisplay, codexConfirmGuard, codexConfirmTool, hostFrom } from '../src/codex.ts';
 import { buildSessionEvent, runHook } from '../src/hook.ts';
+import { BridgeClient } from '../src/bridge-client.ts';
 import { createMcpServer } from '../src/mcp-server.ts';
-import { FakeBridge, tempDir } from './helpers.ts';
+import { FakeBridge, IpcError, tempDir, waitFor } from './helpers.ts';
 import { join } from 'node:path';
 
 const APPROVAL = '01JABCDEFGHJKMNPQRSTVWXYZ0';
@@ -156,4 +157,39 @@ test('MCP server (codex): lists the Codex bridge_confirm; mismatched copies neve
   const pc = (pending as unknown as { _requestHandlers: typeof handlers })._requestHandlers.get('tools/call')!;
   const text = (await pc({ method: 'tools/call', params: { name: 'bridge_start_conversation', arguments: {} } }, {})).content[0]!.text;
   assert.match(text.split('\n')[0]!, /about = topic, agent = peer and allowed_turns = turn_limit; the user decides in Codex's prompt/);
+});
+
+test('shared Codex server: waits for the session id, registers with it, and refuses calls from another session', async () => {
+  const t = tempDir(); const bridge = new FakeBridge(join(t.dir, 's')); await bridge.listen();
+  const A = '01a24183-24b2-78e3-a8de-f55d13b5ed22'; const B = '01a24183-2e82-75d3-bdbe-23f7c93a4b82';
+  const register = bridge.handlers.register_session!;
+  bridge.handlers.register_session = (p, c) => { if (!(p as { session_id?: string }).session_id) throw new IpcError('session_unknown', 'shared'); return register(p, c); };
+  bridge.handlers['tool.bridge_list_agents'] = () => ({ status: 'delivered', data: [] });
+  const make = (): { client: BridgeClient; call: (name: string, meta: unknown) => Promise<string> } => {
+    const client = new BridgeClient({ socketPath: bridge.path, claudePid: 1, tagNonce: '1a2b3c4d', inbox: null, codex: { post: async () => {} }, pluginVersion: 't', backoff: { initialMs: 5 } });
+    const server = createMcpServer({ nonce: '1a2b3c4d', version: 't', caller: client, host: 'codex' });
+    const handler = (server as unknown as { _requestHandlers: Map<string, (r: unknown, x: unknown) => Promise<{ content: Array<{ text: string }> }>> })._requestHandlers.get('tools/call')!;
+    return { client, call: async (name, meta) => (await handler({ method: 'tools/call', params: { name, arguments: {}, _meta: meta } }, {})).content.map((c) => c.text).join('') };
+  };
+  try {
+    // the SessionStart hook names the session; the model already got the standing instruction from the other hook
+    const one = make(); one.client.start();
+    await waitFor(() => one.client.state === 'no_session');
+    assert.equal(await one.call('codex_session', { threadId: A }), '');
+    await waitFor(() => one.client.state === 'registered');
+    assert.equal((bridge.received.filter((r) => r.method === 'register_session').at(-1)!.params as { session_id: string }).session_id, A);
+    const ok = await one.call('bridge_list_agents', { threadId: A, sessionId: A });
+    assert.ok(!ok.includes(renderStandingInstruction('1a2b3c4d', 'codex')));
+    const before = bridge.received.filter((r) => r.method === 'tool.bridge_list_agents').length;
+    assert.match(await one.call('bridge_list_agents', { threadId: B, sessionId: B }), /another Codex session/);
+    assert.equal(bridge.received.filter((r) => r.method === 'tool.bridge_list_agents').length, before);
+    one.client.stop();
+    // hook not trusted yet: a subagent's call doesn't bind; the first call of the session does, and brings the instruction
+    const two = make(); two.client.start();
+    await waitFor(() => two.client.state === 'no_session');
+    assert.match(await two.call('bridge_list_agents', { threadId: B, sessionId: A }), /which Codex session/);
+    assert.ok((await two.call('bridge_list_agents', { threadId: A, sessionId: A })).startsWith(renderStandingInstruction('1a2b3c4d', 'codex')));
+    assert.equal(two.client.state, 'registered');
+    two.client.stop();
+  } finally { await bridge.close(); t.cleanup(); }
 });

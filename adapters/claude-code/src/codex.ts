@@ -4,7 +4,7 @@
 import { execFile, execFileSync } from 'node:child_process';
 import { accessSync, constants } from 'node:fs';
 import { basename, isAbsolute } from 'node:path';
-import { LIMITS } from '@agentbridge/protocol';
+import { LIMITS, SESSION_ID_RE } from '@agentbridge/protocol';
 import type { ToolDef, ToolResult } from '@agentbridge/protocol';
 
 export type Host = 'claude' | 'codex';
@@ -32,6 +32,17 @@ export function codexBinary(ppid: number, env: Readonly<Record<string, string | 
 function parentExecutable(pid: number): string | null {
   try { return execFileSync('/bin/ps', ['-o', 'comm=', '-p', String(pid)], { encoding: 'utf8', timeout: 1000 }).trim() || null; }
   catch { return null; }
+}
+
+/**
+ * The session a tool call comes from, from the metadata Codex adds to it. `main`: the call names that session's own
+ * thread, not a subagent's. Null when Codex didn't say.
+ */
+export function codexCaller(meta: unknown): { session: string; main: boolean } | null {
+  const m = (meta && typeof meta === 'object' ? meta : {}) as Record<string, unknown>;
+  const id = (x: unknown): string | null => (typeof x === 'string' && SESSION_ID_RE.test(x) ? x : null);
+  const thread = id(m['threadId']); const session = id(m['sessionId']) ?? thread;
+  return session ? { session, main: thread === session } : null;
 }
 
 export type RunFn = (bin: string, args: string[]) => Promise<void>;

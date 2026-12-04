@@ -3,14 +3,14 @@
 // the managed block in config.toml.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, readFileSync, writeFileSync, existsSync } from 'node:fs';
+import { chmodSync, mkdtempSync, readFileSync, writeFileSync, existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { renderStandingInstruction, STANDING_INSTRUCTION_TEMPLATE, CODEX_WRAPPER_BULLET, IPC_METHODS } from '@agentbridge/protocol';
 import { ipcHarness, cleanup, FakePlugin, hookEvent, inviteFacts, until, sid } from './ipc-helpers.ts';
 import { IpcClient } from '../src/ipc/client.ts';
 import { inviteNotice } from '../src/core/notices.ts';
-import { addCodex, removeCodex, codexBlock, stripBlock, foreignTables, hasForeignServer, stableNodePath, BEGIN, END, CODEX_HOOK_EVENTS, CODEX_HOOK_NAMES } from '../src/init/codex.ts';
+import { addCodex, removeCodex, codexBlock, stripBlock, foreignTables, hasForeignServer, stableNodePath, BEGIN, END, CODEX_HOOK_EVENTS, CODEX_HOOK_NAMES, CODEX_SESSION_HOOK_NAME } from '../src/init/codex.ts';
 
 test('codex: registers as codex:<folder>, links the session id, deliveries carry it as thread_id', async () => {
   const h = await ipcHarness();
@@ -184,8 +184,11 @@ test('add/remove codex: one managed block; foreign entries refused; round trip r
 test('add codex: every hook is named for /hooks (statusMessage), one name per event', () => {
   const block = codexBlock('/n', '/r');
   const names = [...block.matchAll(/^statusMessage = "(.*)"$/gm)].map((m) => m[1]);
-  assert.deepEqual(names, CODEX_HOOK_EVENTS.map((ev) => CODEX_HOOK_NAMES[ev]));
-  assert.equal(new Set(names).size, CODEX_HOOK_EVENTS.length);
+  assert.deepEqual(names, CODEX_HOOK_EVENTS.flatMap((ev) => [CODEX_HOOK_NAMES[ev], ...(ev === 'SessionStart' ? [CODEX_SESSION_HOOK_NAME] : [])]));
+  assert.equal(new Set(names).size, CODEX_HOOK_EVENTS.length + 1);
+  // Codex keys hook trust by event, group and position: the new hook is second in the same group, so no other hook moves
+  assert.equal(block.split('[[hooks.SessionStart]]').length, 2);
+  assert.ok(block.indexOf('type = "mcp_tool"') > block.indexOf(CODEX_HOOK_NAMES.SessionStart));
   for (const n of names) assert.match(n!, /^agentbridge: \S/);
   // each name sits in its own event's handler table
   for (const ev of CODEX_HOOK_EVENTS) {
@@ -230,6 +233,16 @@ test('add codex / init refresh: tables Codex appended inside the block (hook tru
   assert.ok(t4.includes('[projects."/w/api"]\ntrust_level = "trusted"') && t4.includes('sha256:ccc'));
   // our own tables are never treated as foreign
   assert.equal(foreignTables(codexBlock('/n', '/r')), '');
+});
+
+test('add codex: an older Codex, which may not read the new hook, is left alone', () => {
+  const home = mkdtempSync(join(tmpdir(), 'ab-codex-')); const env = { CODEX_HOME: home, PATH: home };
+  const version = (v: string): void => { writeFileSync(join(home, 'codex'), `#!/bin/sh\necho "codex-cli ${v}"\n`); chmodSync(join(home, 'codex'), 0o755); };
+  version('0.164.2');
+  const r = addCodex({ env, nodePath: '/n', runtimeDir: '/r' });
+  assert.equal(r.ok, false); assert.match(r.message, /needs Codex 0\.165\.0 or later/); assert.equal(existsSync(join(home, 'config.toml')), false);
+  version('0.165.0');
+  assert.ok(addCodex({ env, nodePath: '/n', runtimeDir: '/r' }).changed);
 });
 
 test('invite notice: only a Codex invitee is asked for the display copies (about, agent, allowed_turns)', () => {

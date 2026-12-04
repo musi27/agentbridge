@@ -31,6 +31,9 @@ export class ScriptedPeer implements PeerResolver {
     this.procDone.set(pid, (this.procDone.get(pid) ?? 0) + 1);
     return this.procs.get(pid) ?? null;
   }
+  /** Pids of shared Codex servers (§11a); every other process looks like an ordinary one. */
+  readonly sharedCodex = new Set<number>();
+  async args(pid: number): Promise<string | null> { return this.sharedCodex.has(pid) ? '/opt/codex app-server --listen unix://' : '/opt/codex'; }
   /** Declare `pid` as a child of `parent` (uid = ours unless given). */
   child(pid: number, parent: number, uid = process.getuid!()): void { this.procs.set(pid, { pid, ppid: parent, uid }); }
 }
@@ -89,8 +92,8 @@ export class FakePlugin {
     return p;
   }
 
-  async register(cwd?: string): Promise<void> {
-    this.reg = await this.client.request('register_session', { claude_pid: this.claudePid, tag_nonce: this.nonce, ...(this.host === 'codex' ? { host: 'codex' } : { inbox: { socket: '/tmp/x.sock', token: 't' } }), plugin_version: '0.1.0', ...(cwd ? { cwd } : {}) });
+  async register(cwd?: string, sessionId?: string): Promise<void> {
+    this.reg = await this.client.request('register_session', { claude_pid: this.claudePid, tag_nonce: this.nonce, ...(this.host === 'codex' ? { host: 'codex' } : { inbox: { socket: '/tmp/x.sock', token: 't' } }), plugin_version: '0.1.0', ...(cwd ? { cwd } : {}), ...(sessionId ? { session_id: sessionId } : {}) });
   }
 
   tool(name: string, params: unknown): Promise<ToolResult> { return this.client.request<ToolResult>(`tool.${name}`, params); }

@@ -677,6 +677,8 @@ started with `--host=codex`.
   - Hooks on SessionStart, UserPromptSubmit, PreToolUse (`^mcp__agentbridge__`), Stop and SessionEnd, running
     `node …/runtime/hook.mjs --host=codex`. Each has a `statusMessage` ("agentbridge: register session", …), which
     Codex shows as the hook's name in `/hooks` (otherwise "Unnamed hook").
+  - A second SessionStart hook of type `mcp_tool` ("agentbridge: identify session"), which calls `codex_session` on the
+    session's own MCP server. It needs Codex 0.165.0; `add codex` refuses to write the block for an older one.
 
   Codex runs user hooks only after the user trusts them once with `/hooks`. It records trust per hook as a hash of
   the whole definition (`statusMessage` included), so any change to a hook shows it as modified until trusted again.
@@ -687,7 +689,14 @@ started with `--host=codex`.
 - **Linking:** hooks and the MCP server are direct children of the Codex process. The bridge links them by that pid,
   as for Claude (§10), and registration carries `host: "codex"`. Codex hooks report `session_id`, `transcript_path`,
   `cwd` and `permission_mode` (Claude Code's values), including at SessionStart. The bridge keeps the SessionStart
-  mode and applies it when the MCP server registers, so a new session can receive invites before its first prompt.
+  mode and applies it when the MCP server registers.
+- **Shared server:** plain `codex` sessions run in one background server (`codex app-server`), which is then the parent
+  of every session's hooks and MCP server, so the pid can't tell sessions apart. The bridge checks the host's command
+  line. For a shared server it matches by session id only, never by pid: hooks report the id, and the MCP server learns
+  it from the `_meta.threadId` Codex adds to each tool call, first from the `codex_session` hook. Without an id,
+  `register_session` fails with `session_unknown`, and the MCP server waits for one. If the hook isn't trusted, the
+  first tool call brings the id, and its result carries the standing instruction. A call from another session than the
+  one a server belongs to is refused.
 - **Receiving:** the bridge sends `deliver` events with `thread_id` (the Codex session id). The MCP server posts each
   item with `codex queue --thread <id> --message <text>`. This starts a turn in an idle, open session within about
   2 s, the equivalent of §11.3. Posts are paced like inbox posts, and a successful `queue` counts as
@@ -717,7 +726,6 @@ started with `--host=codex`.
   Codex standing instruction says that appearing as a user message makes nothing a request.
 - **Reopening:** `agentbridge open codex:<name>` prints `codex resume <session-id>`.
 - **Not covered:**
-  - Codex sessions started with `--no-daemon`, which `codex queue` probably can't reach
   - deny rules for Codex (Codex has no equivalent of §11.4's prefix rules; user presence, §9.2, remains the barrier)
   - Codex sessions inside the ChatGPT desktop app (same `~/.codex`; untested)
 - **Relay:** Grok bots can address `codex:` participants only after the relay serves the updated tool schema.

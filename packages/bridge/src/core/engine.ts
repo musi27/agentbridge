@@ -76,7 +76,16 @@ export interface EngineOptions {
   onStopRequested?: () => void;
 }
 
-interface LinkEntry { link: ParticipantLink; epoch: number; nonce: string; connId: string; claude_pid: number; close: () => void; replace: (reason: string) => void }
+/**
+ * What tells sessions apart when hooks and MCP servers are matched (§10, §11a): the host's pid, or the session id when
+ * the host is a shared Codex server, which is the parent of every session's processes.
+ */
+export type SessionKey = number | string;
+const keyOf = (x: { claude_pid: number; shared_session?: string | undefined }): SessionKey => x.shared_session ?? x.claude_pid;
+/** A shared server's pid is never stored: no later lookup by pid may find the session. */
+const pidOf = (k: SessionKey): number | null => (typeof k === 'number' ? k : null);
+
+interface LinkEntry { link: ParticipantLink; epoch: number; nonce: string; connId: string; claude_pid: number; key: SessionKey; close: () => void; replace: (reason: string) => void }
 /** A transport connection offered to registerSession/reconnectSession. */
 export interface ConnHandle {
   connId: string; link: ParticipantLink; close: () => void;
@@ -85,8 +94,8 @@ export interface ConnHandle {
   /** Tell the client a newer registration replaced it (IPC `replaced` event), then close. */
   replace?: (reason: string) => void;
 }
-const entryFor = (c: ConnHandle, x: { epoch: number; nonce: string; claude_pid: number }): LinkEntry =>
-  ({ link: c.link, epoch: x.epoch, nonce: x.nonce, connId: c.connId, claude_pid: x.claude_pid, close: c.close, replace: c.replace ?? (() => c.close()) });
+const entryFor = (c: ConnHandle, x: { epoch: number; nonce: string; claude_pid: number; key: SessionKey }): LinkEntry =>
+  ({ link: c.link, epoch: x.epoch, nonce: x.nonce, connId: c.connId, claude_pid: x.claude_pid, key: x.key, close: c.close, replace: c.replace ?? (() => c.close()) });
 interface PidInfo { session_id: string; source: string; transcript_path: string | null; cwd: string | null; at: number; permission_mode?: PermissionMode; place?: string }
 
 export type EngineError = { error: { code: Reason | 'unauthenticated' | 'method_not_found' | 'internal'; message: string } };
@@ -125,11 +134,11 @@ export class Engine {
   private readonly onStopRequested: () => void;
 
   private readonly links = new Map<string, LinkEntry>();
-  private readonly secrets = new Map<string, { participant_id: string; claude_pid: number; nonce: string; epoch: number }>();
-  private readonly pidInfo = new Map<number, PidInfo>();
+  private readonly secrets = new Map<string, { participant_id: string; claude_pid: number; key: SessionKey; nonce: string; epoch: number }>();
+  private readonly pidInfo = new Map<SessionKey, PidInfo>();
   private readonly turns = new TurnStates();
-  private readonly pidWaiters = new Map<number, Array<() => void>>();
-  private readonly linkWaiters = new Map<number, Array<() => void>>();
+  private readonly pidWaiters = new Map<SessionKey, Array<() => void>>();
+  private readonly linkWaiters = new Map<SessionKey, Array<() => void>>();
   private readonly localEpochs = new Map<string, number>();
   private readonly idemInFlight = new Map<string, Promise<ToolResult>>();
   private readonly dedup = new Map<string, { at: number; peerSeq: number; result: ToolResult }>();
@@ -314,37 +323,43 @@ export class Engine {
   /** Is `connId` the current live connection of this participant? (One live connection per participant, §10.) */
   isCurrentConnection(participantId: string, connId: string): boolean { return this.links.get(participantId)?.connId === connId; }
 
-  private participantForPid(pid: number): ParticipantRow | undefined {
-    for (const [id, l] of this.links) if (l.claude_pid === pid) return this.store.participant(id);
-    return this.store.participantByPid(pid);
+  private participantFor(key: SessionKey): ParticipantRow | undefined {
+    for (const [id, l] of this.links) if (l.key === key) return this.store.participant(id);
+    return typeof key === 'number' ? this.store.participantByPid(key) : undefined;
   }
 
   /** Hook → bridge (§10). The IPC layer has already checked the peer is a child of claude_pid (best effort). */
-  sessionEvent(e: { event: 'start' | 'end' | 'state'; claude_pid: number; session_id: string; source?: string | undefined; permission_mode?: PermissionMode | undefined; phase?: TurnPhase | undefined; transcript_path?: string | undefined; cwd?: string | undefined; place?: string | undefined }): void {
-    const now = this.clock.now();
+  sessionEvent(e: { event: 'start' | 'end' | 'state'; claude_pid: number; shared_session?: string | undefined; session_id: string; source?: string | undefined; permission_mode?: PermissionMode | undefined; phase?: TurnPhase | undefined; transcript_path?: string | undefined; cwd?: string | undefined; place?: string | undefined }): void {
+    const now = this.clock.now(); const key = keyOf(e);
     if (e.event === 'end') this.turns.delete(e.claude_pid, e.session_id);
     // compacting can happen inside a turn; every other start means no turn runs yet
     else if (e.phase || (e.event === 'start' && e.source !== 'compact')) this.turns.set(e.claude_pid, e.session_id, e.phase ?? 'idle', now, e.transcript_path ?? null);
     if (e.event === 'start') {
       const source = e.source ?? 'startup';
       // Codex reports the mode at SessionStart, often before its MCP server registers: keep it for registration
-      this.pidInfo.set(e.claude_pid, { session_id: e.session_id, source, transcript_path: e.transcript_path ?? null, cwd: e.cwd ?? null, at: now, ...(e.permission_mode ? { permission_mode: e.permission_mode } : {}), ...(e.place ? { place: e.place } : {}) });
-      const linked = this.participantForPid(e.claude_pid);
-      const known = this.store.session(e.session_id);
+      this.pidInfo.set(key, { session_id: e.session_id, source, transcript_path: e.transcript_path ?? null, cwd: e.cwd ?? null, at: now, ...(e.permission_mode ? { permission_mode: e.permission_mode } : {}), ...(e.place ? { place: e.place } : {}) });
+      const linked = this.participantFor(key);
+      // on a shared server the MCP server names its session itself, so there is nothing to match here
+      const known = typeof key === 'number' ? this.store.session(e.session_id) : undefined;
       // `--resume` while the session still runs in another terminal: keep both; the new process is its own participant
-      const elsewhere = source === 'resume' && !!known && this.liveElsewhere(known.participant_id, e.claude_pid);
+      const elsewhere = source === 'resume' && !!known && this.liveElsewhere(known.participant_id, key);
       if (elsewhere) {
         this.event('warning', 'resume_while_live', { session_id: e.session_id }, known.participant_id);
-        if (linked) this.store.updateParticipant(linked.id, { session_id: e.session_id, claude_pid: e.claude_pid, ...(e.transcript_path ? { transcript_path: e.transcript_path } : {}) });
+        if (linked) this.store.updateParticipant(linked.id, { session_id: e.session_id, claude_pid: pidOf(key), ...(e.transcript_path ? { transcript_path: e.transcript_path } : {}) });
       } else {
         if (source === 'resume' && known && linked && known.participant_id !== linked.id) this.adopt(linked.id, known.participant_id);
         const target = source === 'resume' && known ? this.store.participant(known.participant_id) : linked;
-        if (target) this.linkSession(target, e.claude_pid, e.session_id, source, e.transcript_path ?? null, e.cwd ?? null);
+        if (target) this.linkSession(target, key, e.session_id, source, e.transcript_path ?? null, e.cwd ?? null);
       }
-      const ws = this.pidWaiters.get(e.claude_pid); if (ws) { this.pidWaiters.delete(e.claude_pid); for (const w of ws) w(); }
+      const ws = this.pidWaiters.get(key); if (ws) { this.pidWaiters.delete(key); for (const w of ws) w(); }
     }
-    const own = this.participantForPid(e.claude_pid);
-    const p = own ?? (() => { const s = this.store.session(e.session_id); return s ? this.store.participant(s.participant_id) : undefined; })();
+    // a server that registers later gets the latest mode, not the one the session started with
+    const info = this.pidInfo.get(key);
+    if (info && info.session_id === e.session_id && e.permission_mode) info.permission_mode = e.permission_mode;
+    if (e.event === 'end' && typeof key === 'string') this.pidInfo.delete(key);
+    const own = this.participantFor(key);
+    // the session id's owner, unless it runs in another terminal: that one has its own mode
+    const p = own ?? (() => { const s = this.store.session(e.session_id); return s && !this.liveElsewhere(s.participant_id, key) ? this.store.participant(s.participant_id) : undefined; })();
     if (!p) return;
     if (e.event === 'end') {
       // early hint only; MCP disconnect is authoritative
@@ -367,11 +382,11 @@ export class Engine {
     return l ? this.turns.get(l.claude_pid, p.session_id, this.clock.now()) : null;
   }
 
-  private linkSession(p: ParticipantRow, pid: number, sessionId: string, source: string, transcript: string | null, cwd: string | null): void {
+  private linkSession(p: ParticipantRow, key: SessionKey, sessionId: string, source: string, transcript: string | null, cwd: string | null): void {
     const now = this.clock.now();
     const prev = p.session_id && p.session_id !== sessionId ? p.session_id : null;
-    this.store.upsertSession({ session_id: sessionId, participant_id: p.id, claude_pid: pid, source, transcript_path: transcript, cwd, linked_from: prev, created_at: now, last_seen_at: now });
-    this.store.updateParticipant(p.id, { session_id: sessionId, claude_pid: pid, updated_at: now, ...(transcript ? { transcript_path: transcript } : {}), ...(cwd && !p.cwd ? cwdPatch(cwd) : {}) });
+    this.store.upsertSession({ session_id: sessionId, participant_id: p.id, claude_pid: pidOf(key), source, transcript_path: transcript, cwd, linked_from: prev, created_at: now, last_seen_at: now });
+    this.store.updateParticipant(p.id, { session_id: sessionId, claude_pid: pidOf(key), updated_at: now, ...(transcript ? { transcript_path: transcript } : {}), ...(cwd && !p.cwd ? cwdPatch(cwd) : {}) });
     if (prev) this.event('info', 'session_linked', { from: prev, to: sessionId, source }, p.id);
   }
 
@@ -392,31 +407,33 @@ export class Engine {
       const epoch = Math.max(target.epoch, prov.epoch) + 1;
       this.links.delete(provisionalId); this.links.set(targetId, { ...l, epoch });
       for (const [s, v] of this.secrets) if (v.participant_id === provisionalId) this.secrets.set(s, { ...v, participant_id: targetId, epoch });
-      this.store.updateParticipant(targetId, { epoch, state: target.inbound === 'accept' ? 'live' : 'unreachable', claude_pid: l.claude_pid, place: prov.place ?? null, updated_at: this.clock.now() });
+      this.store.updateParticipant(targetId, { epoch, state: target.inbound === 'accept' ? 'live' : 'unreachable', claude_pid: pidOf(l.key), place: prov.place ?? null, updated_at: this.clock.now() });
       this.afterLive(targetId);
     }
     this.event('info', 'participant_adopted', { provisional: provisionalId }, targetId);
   }
 
   /** Plugin MCP server → bridge (§10 step 2). Returns the binding for this connection. */
-  async registerSession(r: { claude_pid: number; host?: 'claude' | 'codex' | undefined; tag_nonce: string; inbox?: { socket: string; token: string } | undefined; plugin_version: string; cwd?: string | undefined; place?: string | undefined },
+  async registerSession(r: { claude_pid: number; shared_session?: string | undefined; host?: 'claude' | 'codex' | undefined; tag_nonce: string; inbox?: { socket: string; token: string } | undefined; plugin_version: string; cwd?: string | undefined; place?: string | undefined },
     conn: ConnHandle): Promise<{ participant_id: string; address: string; epoch: number; session_secret: string } | EngineError> {
     const open = (): boolean => !this.stopped && (conn.isOpen ? conn.isOpen() : true);
-    const alreadyLinked = [...this.links.values()].some((l) => l.claude_pid === r.claude_pid);
-    if (!alreadyLinked && !this.pidInfo.has(r.claude_pid) && this.registerWaitMs > 0) {
+    const key = keyOf(r);
+    const alreadyLinked = [...this.links.values()].some((l) => l.key === key);
+    if (!r.shared_session && !alreadyLinked && !this.pidInfo.has(key) && this.registerWaitMs > 0) {
       await new Promise<void>((resolve) => {
         const t = setTimeout(resolve, this.registerWaitMs); t.unref?.();
-        const list = this.pidWaiters.get(r.claude_pid) ?? []; list.push(() => { clearTimeout(t); resolve(); }); this.pidWaiters.set(r.claude_pid, list);
+        const list = this.pidWaiters.get(key) ?? []; list.push(() => { clearTimeout(t); resolve(); }); this.pidWaiters.set(key, list);
       });
     }
     // the connection may have closed while we waited: never let a dead registration displace a live one
     if (!open()) return err('unauthenticated', 'connection closed during registration');
     const host = r.host ?? 'claude';
     if (host === 'claude' && !r.inbox) return err('invalid_message', 'Claude Code registrations need the session inbox');
-    let p = this.findForRegistration(r.claude_pid);
+    let p = this.findForRegistration(key, r.cwd);
     if (p && p.agent !== host) p = undefined; // a reused pid from another host never inherits a participant
-    const info = this.pidInfo.get(r.claude_pid);
-    const cwd = r.cwd ?? info?.cwd ?? null;
+    const seen = this.pidInfo.get(key);
+    const cwd = r.cwd ?? seen?.cwd ?? null;
+    const info = seen ?? (r.shared_session ? { session_id: r.shared_session, source: 'startup', transcript_path: null, cwd, at: this.clock.now() } : undefined);
     if (!p) {
       const taken = new Set(this.store.participants().filter((x) => x.agent === host && x.state !== 'gone').map((x) => x.name));
       // address = folder + branch, fixed for the session's life; Claude Code's title is only a label (refreshTitle)
@@ -430,21 +447,21 @@ export class Engine {
     if (old && old.connId !== conn.connId) { this.links.delete(p.id); try { old.replace('a newer registration for this session replaced this connection'); } catch { /* already closed */ } }
     for (const [s, v] of this.secrets) if (v.participant_id === p.id) this.secrets.delete(s);
     const secret = randomBytes(32).toString('base64url');
-    this.secrets.set(secret, { participant_id: p.id, claude_pid: r.claude_pid, nonce: r.tag_nonce, epoch });
-    this.links.set(p.id, entryFor(conn, { epoch, nonce: r.tag_nonce, claude_pid: r.claude_pid }));
-    this.store.updateParticipant(p.id, { epoch, claude_pid: r.claude_pid, inbound, state: inbound === 'accept' ? 'live' : 'unreachable', updated_at: now, ...(cwd && !p.cwd ? cwdPatch(cwd) : {}) });
+    this.secrets.set(secret, { participant_id: p.id, claude_pid: r.claude_pid, key, nonce: r.tag_nonce, epoch });
+    this.links.set(p.id, entryFor(conn, { epoch, nonce: r.tag_nonce, claude_pid: r.claude_pid, key }));
+    this.store.updateParticipant(p.id, { epoch, claude_pid: pidOf(key), inbound, state: inbound === 'accept' ? 'live' : 'unreachable', updated_at: now, ...(cwd && !p.cwd ? cwdPatch(cwd) : {}) });
     // Codex reports its place with SessionStart, which a restarted bridge hasn't seen: then the stored one stays
     if (host === 'claude' || info) this.store.updateParticipant(p.id, { place: (host === 'claude' ? r.place : info?.place) ?? null });
     if (info) {
       const owner = this.store.session(info.session_id)?.participant_id;
       // a session id still live in another Claude process stays linked there (`--resume` in a second terminal)
-      if (owner && owner !== p.id && this.liveElsewhere(owner, r.claude_pid)) this.store.updateParticipant(p.id, { session_id: info.session_id, ...(info.transcript_path ? { transcript_path: info.transcript_path } : {}) });
-      else this.linkSession(this.store.participant(p.id)!, r.claude_pid, info.session_id, info.source, info.transcript_path, info.cwd);
+      if (owner && owner !== p.id && this.liveElsewhere(owner, key)) this.store.updateParticipant(p.id, { session_id: info.session_id, ...(info.transcript_path ? { transcript_path: info.transcript_path } : {}) });
+      else this.linkSession(this.store.participant(p.id)!, key, info.session_id, info.source, info.transcript_path, info.cwd);
     }
     if (info?.permission_mode) this.setPermissionMode(p.id, info.permission_mode);
     this.reissueStaleInvites(p.id, epoch);
     this.event('info', 'registered', { epoch, plugin_version: r.plugin_version, host }, p.id);
-    const ws = this.linkWaiters.get(r.claude_pid); if (ws) { this.linkWaiters.delete(r.claude_pid); for (const w of ws) w(); }
+    const ws = this.linkWaiters.get(key); if (ws) { this.linkWaiters.delete(key); for (const w of ws) w(); }
     if (inbound !== 'accept') {
       void this.popupOncePer(`unreachable:${p.id}`, 'agentbridge cannot reach a Claude session', `${address(p)}: crossSessionInbound is "${inbound}". Set it to "accept" in Claude Code settings so agentbridge messages arrive.`);
     }
@@ -453,14 +470,20 @@ export class Engine {
   }
 
   /** Is this participant live on a connection from another Claude process? */
-  private liveElsewhere(participantId: string, pid: number): boolean {
+  private liveElsewhere(participantId: string, key: SessionKey): boolean {
     const l = this.links.get(participantId);
-    return !!l && l.claude_pid !== pid && (this.store.participant(participantId)?.state ?? 'closed') !== 'gone';
+    return !!l && l.key !== key && (this.store.participant(participantId)?.state ?? 'closed') !== 'gone';
   }
 
-  private findForRegistration(pid: number): ParticipantRow | undefined {
-    const linked = [...this.links.entries()].find(([, l]) => l.claude_pid === pid);
+  private findForRegistration(key: SessionKey, cwd: string | undefined): ParticipantRow | undefined {
+    const linked = [...this.links.entries()].find(([, l]) => l.key === key);
     if (linked) return this.store.participant(linked[0]);
+    if (typeof key === 'string') {
+      const s = this.store.session(key); const p = s && !this.liveElsewhere(s.participant_id, key) ? this.store.participant(s.participant_id) : undefined;
+      // up to 0.4.5, sessions on a shared server were filed under each other's agents: another folder is another agent
+      return p && p.cwd === (cwd ?? null) ? p : undefined;
+    }
+    const pid = key;
     const info = this.pidInfo.get(pid);
     if (info) {
       if (info.source === 'fork') return undefined; // fork → new participant (§10)
@@ -499,7 +522,7 @@ export class Engine {
     if (p.epoch !== s.epoch) return err('unauthenticated', 'superseded by a newer registration; register again');
     if (conn.isOpen && !conn.isOpen()) return err('unauthenticated', 'connection closed');
     if (cur && cur.connId !== conn.connId) { try { cur.replace('a reconnect for this session replaced this connection'); } catch { /* closed */ } }
-    this.links.set(p.id, entryFor(conn, { epoch: s.epoch, nonce: s.nonce, claude_pid: r.claude_pid }));
+    this.links.set(p.id, entryFor(conn, { epoch: s.epoch, nonce: s.nonce, claude_pid: r.claude_pid, key: s.key }));
     const epoch = s.epoch;
     this.store.updateParticipant(p.id, { state: p.inbound === 'accept' ? 'live' : 'unreachable', updated_at: this.clock.now() });
     this.event('info', 'reconnected', { epoch }, p.id);
@@ -543,12 +566,12 @@ export class Engine {
    * Codex SessionStart hook (§11a): the standing instruction with this session's tag code. The MCP server owns the
    * code, so wait briefly for it to register if the hook got here first. Undefined if it never does.
    */
-  async standingInstructionFor(hostPid: number, waitMs = LIMITS.codexContextWaitMs): Promise<string | undefined> {
-    const find = (): LinkEntry | undefined => [...this.links.values()].find((l) => l.claude_pid === hostPid);
+  async standingInstructionFor(key: SessionKey, waitMs = LIMITS.codexContextWaitMs): Promise<string | undefined> {
+    const find = (): LinkEntry | undefined => [...this.links.values()].find((l) => l.key === key);
     if (!find() && waitMs > 0 && !this.stopped) {
       await new Promise<void>((resolve) => {
         const t = setTimeout(resolve, waitMs); t.unref?.();
-        const list = this.linkWaiters.get(hostPid) ?? []; list.push(() => { clearTimeout(t); resolve(); }); this.linkWaiters.set(hostPid, list);
+        const list = this.linkWaiters.get(key) ?? []; list.push(() => { clearTimeout(t); resolve(); }); this.linkWaiters.set(key, list);
       });
     }
     const l = find();

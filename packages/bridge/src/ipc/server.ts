@@ -7,7 +7,7 @@ import {
   type IpcError, type ParticipantLink, type CliMethod,
 } from '@agentbridge/protocol';
 import { BRIDGE_VERSION, isEngineError, type Engine } from '../core/engine.ts';
-import { isDescendant, type PeerResolver } from './peer.ts';
+import { isDescendant, isSharedCodex, type PeerResolver } from './peer.ts';
 import { handleCli, type CliContext } from './cli-methods.ts';
 
 export interface IpcServerOptions {
@@ -186,10 +186,12 @@ export class IpcServer {
       const p = IPC_METHODS.session_event.params.safeParse(raw);
       if (!p.success) return e('invalid_message', 'invalid session_event');
       if (!(await this.childOf(c, p.data.claude_pid))) return e('unauthenticated', 'caller is not a child of claude_pid');
-      engine.sessionEvent(p.data);
+      const shared = p.data.host === 'codex' ? await isSharedCodex(this.opts.peer, p.data.claude_pid) : false;
+      if (shared === null) return e('internal', 'could not check the Codex process');
+      engine.sessionEvent({ ...p.data, ...(shared ? { shared_session: p.data.session_id } : {}) });
       // Codex has no way to show an MCP server's instructions: the SessionStart hook injects them (§11a)
       if (p.data.host === 'codex' && p.data.event === 'start') {
-        const context = await engine.standingInstructionFor(p.data.claude_pid);
+        const context = await engine.standingInstructionFor(shared ? p.data.session_id : p.data.claude_pid);
         return { result: { ok: true, ...(context ? { context } : {}) } };
       }
       return { result: { ok: true } };
@@ -204,8 +206,13 @@ export class IpcServer {
       if (c.closed) return e('unauthenticated', 'connection closed');
       const conn = { connId: c.id, link: c.link, close: () => c.close(), isOpen: () => !c.closed,
         replace: (reason: string) => { c.send({ type: 'evt', method: 'replaced', params: { reason } }); c.close(); } };
+      const reg = p.data as Parameters<Engine['registerSession']>[0] & { session_id?: string | undefined };
+      const shared = method === 'register_session' && reg.host === 'codex' ? await isSharedCodex(this.opts.peer, claudePid) : false;
+      if (shared === null) return e('internal', 'could not check the Codex process');
+      // every session of a shared server has this parent: without its id, a server could get another session's agent
+      if (shared && !reg.session_id) return e('session_unknown', 'this Codex server runs several sessions; register with the session id');
       const res = method === 'register_session'
-        ? await engine.registerSession(p.data as Parameters<Engine['registerSession']>[0], conn)
+        ? await engine.registerSession({ ...reg, ...(shared ? { shared_session: reg.session_id } : {}) }, conn)
         : engine.reconnectSession(p.data as Parameters<Engine['reconnectSession']>[0], conn);
       if (isEngineError(res)) return res;
       c.participant = { id: res.participant_id, epoch: res.epoch };

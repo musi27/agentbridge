@@ -18,7 +18,8 @@ const inbox = host === 'claude' && env.CLAUDE_CODE_MESSAGING_SOCKET && env.CLAUD
   : null;
 if (host === 'claude' && !inbox) log('CLAUDE_CODE_MESSAGING_SOCKET/TOKEN not set: cannot register with the bridge');
 
-// The MCP server is a direct child of `claude` (M0 V3) or `codex` (§11a), so the parent PID is the host process.
+// The MCP server is a direct child of `claude` (M0 V3) or `codex` (§11a), so the parent PID is the host process. Plain
+// `codex` sessions share one host process; there Codex's calls say which session this is (BridgeClient.useSession).
 const client = new BridgeClient({
   socketPath: bridgeSocketPath(env), claudePid: process.ppid, tagNonce: nonce, inbox,
   ...(host === 'codex' ? { codex: new CodexQueuePoster(codexBinary(process.ppid, env)) } : {}),

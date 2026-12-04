@@ -11,6 +11,8 @@ export interface PeerResolver {
   /** PID of the process on the other end of `socket`, or null if unknown. */
   peerPid(socket: Socket): Promise<number | null>;
   proc(pid: number): Promise<ProcInfo | null>;
+  /** The process's command line, or null if unknown. */
+  args(pid: number): Promise<string | null>;
 }
 
 function run(cmd: string, args: string[], timeoutMs = 3000): Promise<string | null> {
@@ -41,6 +43,16 @@ export class LsofPeerResolver implements PeerResolver {
     const m = out && /^\s*(\d+)\s+(\d+)\s*$/.exec(out.trim());
     return m ? { pid, ppid: Number(m[1]), uid: Number(m[2]) } : null;
   }
+  async args(pid: number): Promise<string | null> { return (await run('ps', ['-ww', '-o', 'args=', '-p', String(pid)]))?.trim() || null; }
+}
+
+/**
+ * Is `pid` a Codex server that runs several sessions (`codex app-server`: plain `codex` uses one shared server, §11a)?
+ * null = unknown. A prompt on the command line can look like one; that session is then told apart by its id, which works too.
+ */
+export async function isSharedCodex(r: PeerResolver, pid: number): Promise<boolean | null> {
+  const args = await r.args(pid);
+  return args === null ? null : /\sapp-server(\s|$)/.test(args);
 }
 
 /** Is `ancestor` the direct parent of `pid` (§10: hooks and the MCP server are direct children of claude)? null = unknown. */

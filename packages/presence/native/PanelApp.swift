@@ -1262,8 +1262,9 @@ final class DemoAppDelegate: NSObject, NSApplicationDelegate {
   func applicationDidFinishLaunching(_ n: Notification) {
     try? FileManager.default.createDirectory(at: Self.folder, withIntermediateDirectories: true)
     defaults.register(defaults: ["agentPanel.groupBy": "app"])
-    // closed groups: one chip per app, with the conversation between them
+    // closed groups, zoomed in far enough (ZoomLevel) that each agent shows as a card, with the conversation between them
     graph.ui.expanded = ["app": [], "project": []]
+    graph.ui.zoom = 1.5
     store.actions.demo = { [weak self] a in self?.say("\(a.verb) \(a.target)") }
     sub = store.$model.receive(on: RunLoop.main).sink { [weak self] m in self?.follow(m) }
     store.readInput { NSApp.terminate(nil) }

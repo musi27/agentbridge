@@ -28812,7 +28812,7 @@ var zConversationSummary = external_exports.object({
 // ../../packages/protocol/src/ipc.ts
 var IPC_PROTOCOL = 1;
 var IPC_PROTOCOLS_SUPPORTED = [1];
-var zIpcError = external_exports.object({ code: external_exports.union([zReason, external_exports.literal("unauthenticated"), external_exports.literal("method_not_found"), external_exports.literal("internal")]), message: external_exports.string(), data: external_exports.unknown().optional() });
+var zIpcError = external_exports.object({ code: external_exports.union([zReason, external_exports.literal("unauthenticated"), external_exports.literal("method_not_found"), external_exports.literal("internal"), external_exports.literal("session_unknown")]), message: external_exports.string(), data: external_exports.unknown().optional() });
 var zIpcFrame = external_exports.discriminatedUnion("type", [
   external_exports.object({ type: external_exports.literal("req"), id: external_exports.string().min(1).max(64), method: external_exports.string(), params: external_exports.unknown().optional() }),
   external_exports.object({ type: external_exports.literal("res"), id: external_exports.string().min(1).max(64), result: external_exports.unknown().optional(), error: zIpcError.optional() }),
@@ -28838,6 +28838,7 @@ var zHelloResult = external_exports.object({ protocol: external_exports.number()
 var PLACE_RE = /^[a-z_]{1,20}(:[A-Za-z0-9:_-]{1,100})?$/;
 var zPlace = external_exports.string().regex(PLACE_RE).optional().catch(void 0);
 var SESSION_ID_RE = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
+var CODEX_SESSION_TOOL = "codex_session";
 var zSessionEvent = external_exports.object({
   event: external_exports.enum(["start", "end", "state"]),
   host: external_exports.enum(HOST_AGENTS).optional(),
@@ -28865,8 +28866,10 @@ var zRegister = external_exports.object({
   // Claude Code only (§11.3); Codex posts with codex queue
   plugin_version: external_exports.string(),
   cwd: external_exports.string().optional(),
-  place: zPlace
+  place: zPlace,
   // Claude Code
+  session_id: external_exports.string().regex(SESSION_ID_RE).optional()
+  // Codex, once known; required when its server is shared (else `session_unknown`, §11a)
 });
 var zRegisterResult = external_exports.object({ participant_id: zUlid, address: zAddress, epoch: external_exports.number().int().positive(), session_secret: external_exports.string() });
 var zReconnect = external_exports.object({ participant_id: zUlid, session_secret: external_exports.string(), claude_pid: external_exports.number().int().positive() });
@@ -29160,6 +29163,7 @@ var InboxPoster = class {
 // src/bridge-client.ts
 var OFFLINE_HINT = "The agentbridge bridge is not running or not reachable. Ask the user to run `agentbridge start` (or `agentbridge doctor`).";
 var NO_INBOX_HINT = "Claude Code did not give this session a cross-session inbox (CLAUDE_CODE_MESSAGING_SOCKET is not set), so agentbridge cannot deliver messages here. Ask the user to update Claude Code and run `agentbridge doctor`.";
+var NO_SESSION_HINT = "agentbridge could not tell which Codex session this call comes from, so it did nothing. Subagents cannot use agentbridge: call it from the main session.";
 var failed = (reason, hint) => ({ status: "failed", reason, hint });
 var isReason = (s2) => REASONS.includes(s2);
 var BridgeClient = class {
@@ -29169,6 +29173,7 @@ var BridgeClient = class {
   #state;
   #conn = null;
   #participant = null;
+  #session = null;
   #retryTimer = null;
   #attempt = null;
   #delay;
@@ -29194,6 +29199,20 @@ var BridgeClient = class {
   start() {
     if (this.#state === "no_inbox" || this.#state === "stopped") return;
     void this.#tryConnect();
+  }
+  /**
+   * Codex named the session a call comes from. `bound`: we waited for this and register now. `other`: the call is from
+   * another session than the one we serve, and must not act as it. A subagent's call (`main` false) counts as its
+   * session's, but never decides which session we serve.
+   */
+  useSession(id, main) {
+    if (this.#session) return this.#session === id ? "same" : "other";
+    if (!main) return "same";
+    this.#session = id;
+    if (this.#state !== "no_session") return "same";
+    this.#state = "offline";
+    void this.#tryConnect();
+    return "bound";
   }
   stop() {
     this.#state = "stopped";
@@ -29222,7 +29241,7 @@ var BridgeClient = class {
   }
   #tryConnect() {
     if (this.#attempt) return this.#attempt;
-    if (this.#state === "registered" || this.#state === "stopped" || this.#state === "no_inbox") return Promise.resolve();
+    if (this.#state === "registered" || this.#state === "stopped" || this.#state === "no_inbox" || this.#state === "no_session") return Promise.resolve();
     if (this.#retryTimer) {
       clearTimeout(this.#retryTimer);
       this.#retryTimer = null;
@@ -29237,6 +29256,10 @@ var BridgeClient = class {
       this.#conn?.close();
       this.#conn = null;
       if (this.#state === "replaced") return;
+      if (e instanceof IpcRequestError && e.code === "session_unknown" && !this.#session && this.#state !== "stopped") {
+        this.#state = "no_session";
+        return;
+      }
       if (this.#state !== "stopped" && this.#state !== "unsupported") this.#state = "offline";
       const msg = `bridge link: ${e instanceof Error ? e.message : String(e)}`;
       if (msg !== this.#lastError) this.#log(msg);
@@ -29282,7 +29305,7 @@ var BridgeClient = class {
       reg = await conn.request("register_session", {
         claude_pid: this.#o.claudePid,
         tag_nonce: this.#o.tagNonce,
-        ...this.#o.codex ? { host: "codex" } : { inbox: { socket: inbox2.socket, token: inbox2.token } },
+        ...this.#o.codex ? { host: "codex", ...this.#session ? { session_id: this.#session } : {} } : { inbox: { socket: inbox2.socket, token: inbox2.token } },
         plugin_version: this.#o.pluginVersion,
         ...this.#o.cwd ? { cwd: this.#o.cwd } : {},
         ...this.#o.place ? { place: this.#o.place } : {}
@@ -29364,6 +29387,7 @@ var BridgeClient = class {
   async callTool(name, args) {
     if (this.#state === "no_inbox") return failed("host_refused", NO_INBOX_HINT);
     if (this.#state !== "registered") await this.#waitRegistered(this.#o.connectWaitMs ?? 1500);
+    if (this.#state === "no_session") return failed("host_refused", NO_SESSION_HINT);
     if (this.#state === "unsupported") return failed("version_unsupported", "The agentbridge bridge and this Claude Code plugin have incompatible versions. Ask the user to update agentbridge.");
     const conn = this.#conn;
     if (this.#state !== "registered" || !conn) return failed("bridge_offline", OFFLINE_HINT);
@@ -29406,6 +29430,13 @@ function parentExecutable(pid) {
   } catch {
     return null;
   }
+}
+function codexCaller(meta3) {
+  const m = meta3 && typeof meta3 === "object" ? meta3 : {};
+  const id = (x) => typeof x === "string" && SESSION_ID_RE.test(x) ? x : null;
+  const thread = id(m["threadId"]);
+  const session = id(m["sessionId"]) ?? thread;
+  return session ? { session, main: thread === session } : null;
 }
 var runQueue = (bin, args) => new Promise((resolve, reject) => {
   execFile(bin, args, { timeout: 15e3, maxBuffer: 256 * 1024 }, (e, _out, stderr) => {
@@ -31369,7 +31400,7 @@ function renderToolResult(r, nonce2, host2 = "claude") {
 }
 
 // src/version.ts
-var PLUGIN_VERSION = "0.4.5";
+var PLUGIN_VERSION = "0.4.6";
 var PLUGIN_NAME = "agentbridge";
 var MCP_SERVER_NAME = "agentbridge";
 var TOOL_NAME_PREFIX = `mcp__plugin_${PLUGIN_NAME}_${MCP_SERVER_NAME}__`;
@@ -31391,7 +31422,17 @@ function createMcpServer(opts) {
     const { name } = req.params;
     let args = req.params.arguments;
     let guard = null;
-    if (codex && name === "bridge_confirm") {
+    let intro = "";
+    if (codex) {
+      const from = codexCaller(req.params._meta);
+      const use = from ? opts.caller.useSession?.(from.session, from.main) : void 0;
+      if (name === CODEX_SESSION_TOOL) return { content: [] };
+      if (use === "other") guard = { status: "failed", reason: "host_refused", hint: "This agentbridge server belongs to another Codex session. Ask the user to restart this one." };
+      if (use === "bound") intro = `${renderStandingInstruction(opts.nonce, "codex")}
+
+`;
+    }
+    if (codex && !guard && name === "bridge_confirm") {
       guard = codexConfirmGuard(req.params._meta, args?.["approval_id"]);
       if (!guard) {
         const shown = codexConfirmDisplay(args);
@@ -31401,7 +31442,7 @@ function createMcpServer(opts) {
     }
     const result = guard ?? (TOOL_NAMES.has(name) ? await opts.caller.callTool(name, args ?? {}) : { status: "failed", reason: "invalid_message", hint: `Unknown tool ${name}.` });
     const { text, isError } = renderToolResult(result, opts.nonce, opts.host);
-    return { content: [{ type: "text", text }], isError };
+    return { content: [{ type: "text", text: intro + text }], isError };
   });
   return server2;
 }

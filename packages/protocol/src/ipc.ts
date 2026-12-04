@@ -9,7 +9,7 @@ import { LIMITS } from './limits.ts';
 export const IPC_PROTOCOL = 1;
 export const IPC_PROTOCOLS_SUPPORTED = [1] as const; // current + previous (§10 versioning)
 
-export const zIpcError = z.object({ code: z.union([zReason, z.literal('unauthenticated'), z.literal('method_not_found'), z.literal('internal')]), message: z.string(), data: z.unknown().optional() });
+export const zIpcError = z.object({ code: z.union([zReason, z.literal('unauthenticated'), z.literal('method_not_found'), z.literal('internal'), z.literal('session_unknown')]), message: z.string(), data: z.unknown().optional() });
 export type IpcError = z.infer<typeof zIpcError>;
 
 export const zIpcFrame = z.discriminatedUnion('type', [
@@ -45,6 +45,9 @@ const zPlace = z.string().regex(PLACE_RE).optional().catch(undefined);
 /** Claude Code and Codex both name sessions with a UUID. The id ends up in a command you paste into a shell (`agentbridge open`). */
 export const SESSION_ID_RE = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 
+/** The Codex MCP server's tool behind the SessionStart hook that names its session (§11a). Not listed to the model. */
+export const CODEX_SESSION_TOOL = 'codex_session';
+
 /** Hook → bridge (unauthenticated; bridge verifies the socket peer is a child of claude_pid, §10). */
 const zSessionEvent = z.object({
   event: z.enum(['start', 'end', 'state']),
@@ -68,6 +71,7 @@ const zRegister = z.object({
   plugin_version: z.string(),
   cwd: z.string().optional(),
   place: zPlace, // Claude Code
+  session_id: z.string().regex(SESSION_ID_RE).optional(), // Codex, once known; required when its server is shared (else `session_unknown`, §11a)
 });
 const zRegisterResult = z.object({ participant_id: zUlid, address: zAddress, epoch: z.number().int().positive(), session_secret: z.string() });
 const zReconnect = z.object({ participant_id: zUlid, session_secret: z.string(), claude_pid: z.number().int().positive() });

@@ -1,10 +1,13 @@
 // `agentbridge add codex` / `remove codex` (§11a): wire Codex CLI to the bridge with one managed block in
 // $CODEX_HOME/config.toml: the plugin's MCP server started with --host=codex, an always-prompt approval for
 // bridge_confirm, and the plugin hook on the session events. Nothing outside the markers is touched.
+import { execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, realpathSync, renameSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { versionAtLeast, parseVersion } from '@agentbridge/adapter-claude-code';
+import { CODEX_SESSION_TOOL } from '@agentbridge/protocol';
 
 type Env = Readonly<Record<string, string | undefined>>;
 
@@ -23,6 +26,11 @@ export const CODEX_HOOK_NAMES: Readonly<Record<(typeof CODEX_HOOK_EVENTS)[number
   Stop: 'agentbridge: report turn end',
   SessionEnd: 'agentbridge: unregister session',
 };
+
+/** The second SessionStart hook: Codex calls the session's own MCP server, which learns the session id that way (§11a). */
+export const CODEX_SESSION_HOOK_NAME = 'agentbridge: identify session';
+/** The first Codex with `mcp_tool` hooks. An older one may not read a config.toml that has one. */
+export const MIN_CODEX_VERSION = '0.165.0';
 
 export function codexHome(env: Env = process.env): string { return env.CODEX_HOME || join(homedir(), '.codex'); }
 export function codexConfigPath(env: Env = process.env): string { return join(codexHome(env), 'config.toml'); }
@@ -71,6 +79,8 @@ export function codexBlock(nodePath: string, runtimeDir: string): string {
     lines.push('', `[[hooks.${ev}]]`);
     if (ev === 'PreToolUse') lines.push('matcher = "^mcp__agentbridge__"');
     lines.push(`[[hooks.${ev}.hooks]]`, 'type = "command"', `command = ${q(hookCmd)}`, `timeout = ${ev === 'SessionStart' ? 8 : 3}`, `statusMessage = ${q(CODEX_HOOK_NAMES[ev])}`);
+    // in the same group, after the first: the trust the user gave the other hooks stays valid
+    if (ev === 'SessionStart') lines.push(`[[hooks.${ev}.hooks]]`, 'type = "mcp_tool"', 'server = "agentbridge"', `tool = ${q(CODEX_SESSION_TOOL)}`, 'timeout = 5', `statusMessage = ${q(CODEX_SESSION_HOOK_NAME)}`);
   }
   lines.push(END);
   return lines.join('\n');
@@ -113,6 +123,11 @@ export function hasForeignServer(text: string): boolean {
   return /^\s*\[mcp_servers\.agentbridge(\.|\])/m.test(stripBlock(text));
 }
 
+/** `codex --version`, or null when there is no `codex` to ask. */
+function codexVersion(env: Env): string | null {
+  try { return execFileSync('codex', ['--version'], { env: env as NodeJS.ProcessEnv, encoding: 'utf8', timeout: 5000, stdio: ['ignore', 'pipe', 'ignore'] }); } catch { return null; }
+}
+
 function writeAtomic(path: string, text: string): void {
   mkdirSync(dirname(path), { recursive: true });
   const tmp = `${path}.agentbridge-${process.pid}.tmp`;
@@ -127,6 +142,8 @@ export function addCodex(o: { env?: Env; nodePath?: string; runtimeDir?: string 
   if (!runtime) return { ok: false, changed: false, path, message: 'could not find the agentbridge plugin runtime (server.mjs, hook.mjs); reinstall agentbridge' };
   const cur = existsSync(path) ? readFileSync(path, 'utf8') : '';
   if (hasForeignServer(cur)) return { ok: false, changed: false, path, message: `${path} already has an [mcp_servers.agentbridge] entry that agentbridge didn't write; remove it and run this again` };
+  const version = codexVersion(o.env ?? process.env);
+  if (version && parseVersion(version) && !versionAtLeast(version, MIN_CODEX_VERSION)) return { ok: false, changed: false, path, message: `agentbridge needs Codex ${MIN_CODEX_VERSION} or later (this is ${version.trim()}); update Codex and run \`agentbridge add codex\` again` };
   const base = stripBlock(cur);
   const next = (base ? base.replace(/\n*$/, '\n\n') : '') + codexBlock(o.nodePath ?? stableNodePath(process.execPath, o.env), runtime) + '\n';
   if (next === cur) return { ok: true, changed: false, path, message: `${path} is already set up` };
@@ -147,7 +164,7 @@ export function removeCodex(o: { env?: Env } = {}): CodexSetupResult {
 /** What the user still has to do in Codex after `add codex`. */
 export const CODEX_NEXT_STEPS = [
   'Next, in Codex (one time):',
-  '  1. Start codex in any folder and run /hooks. Trust the 5 "agentbridge: …" hooks: Codex only runs hooks you have reviewed.',
+  '  1. Start codex in any folder and run /hooks. Trust the 6 "agentbridge: …" hooks: Codex only runs hooks you have reviewed.',
   '  2. Leave approvals on (the default). agentbridge refuses approvals made by Codex auto-review (--approve-for-me).',
   'Then any new Codex session can talk to your other agents: ask it to list agents or start a conversation.',
 ];

@@ -6,7 +6,7 @@ It is open source (MIT): a small background service on your Mac (the **bridge**)
 
 ![A shop page shows the wrong price. Claude Code asks Codex what changed in the API, you approve the conversation in the menu bar, Codex answers, and Claude Code fixes the price.](docs/images/readme-demo.gif)
 
-> **Status: v0.4.5 (macOS only).** Commands and names may still change before 1.0.
+> **Status: v0.4.6 (macOS only).** Commands and names may still change before 1.0.
 > [SPEC.md](SPEC.md) is the design and threat model.
 
 **Not affiliated with xAI, SpaceX Super Intelligence (SpaceXSI), Cursor (Anysphere), Anthropic or OpenAI.** agentbridge is an
