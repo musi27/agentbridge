@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { parseArgs, toRequest, main, UsageError, PRIVILEGED } from '../src/cli/main.ts';
+import { parseArgs, toRequest, main, UsageError, PANEL_BUTTON_METHODS, PRIVILEGED } from '../src/cli/main.ts';
 import { ipcHarness, cleanup } from './ipc-helpers.ts';
 
 test('§11.4: global flags before a privileged subcommand are rejected; after it they are fine', () => {
@@ -16,12 +16,17 @@ test('§11.4: global flags before a privileged subcommand are rejected; after it
   assert.deepEqual(parseArgs(['uninstall', '--purge-data', '--home', '/h', '--json']), { cmd: 'uninstall', args: ['--purge-data'], json: true, home: '/h' });
 });
 
+test('cli: only the panel’s buttons wait out a queue of Touch ID dialogs; `stop` on a hung bridge does not', () => {
+  assert.deepEqual([...PANEL_BUTTON_METHODS].sort(), ['cli.approve', 'cli.end', 'cli.resume']);
+});
+
 test('cli: commands map to IPC methods', () => {
   const r = (s: string): { method: string; params: unknown } => toRequest(parseArgs(s.split(' ')));
   assert.deepEqual(r('approve 01ABC'), { method: 'cli.approve', params: { approval_id: '01ABC' } });
   assert.deepEqual(r('extend C 5'), { method: 'cli.extend', params: { conversation_id: 'C', add_turns: 5 } });
   assert.deepEqual(r('resume C'), { method: 'cli.resume', params: { conversation_id: 'C' } });
   assert.deepEqual(r('resume C --menu-bar'), { method: 'cli.resume', params: { conversation_id: 'C', via: 'menu_bar' } });
+  assert.deepEqual(r('approve A --menu-bar'), { method: 'cli.approve', params: { approval_id: 'A', via: 'menu_bar' } });
   assert.throws(() => r('resume'), UsageError); assert.throws(() => r('resume A B'), UsageError);
   assert.deepEqual(r('end --inactive 2h'), { method: 'cli.end', params: { inactive: '2h' } });
   assert.deepEqual(r('config set allowlist.add allow claude:* -> grok:*'), { method: 'cli.config_set', params: { key: 'allowlist.add', value: 'allow claude:* -> grok:*' } });

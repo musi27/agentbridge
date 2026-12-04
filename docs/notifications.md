@@ -49,8 +49,9 @@ in `gui/501`: ppid 1, no TTY, `XPC_SERVICE_NAME = live.musi.agentbridge.probe`.
 Developer ID-signed (TODO item 10, [release-signing.md](release-signing.md)); dev builds are ad-hoc.
 Since 0.4.0 the bridge posts its alerts through the helper (`AgentBridge notify`), with osascript as the fallback whenever
 macOS doesn't show AgentBridge's notifications; buttons on those alerts and the `init`/`doctor` checks below are not built.
-The menu-bar panel posts its own notification, through `UNUserNotificationCenter`, when a group a Grok bot
-started pauses. Its **Continue…** and **End…** buttons ask for Touch ID, and clicking the notification opens the dropdown. The panel asks for
+The menu-bar panel posts its own notifications, through `UNUserNotificationCenter`. One is for a new request the user can
+approve (0.4.1): its title names the agents, its body quotes the topic (written by an agent); for more
+turns it also gives the old and new limit. It has no buttons, and opens that request in the dropdown when clicked. The other is for a group a Grok bot started, when it pauses. Its **Continue…** and **End…** buttons ask for Touch ID, and clicking the notification opens the dropdown. The panel asks for
 permission when it starts. macOS asks only once, and drops the question if the panel exits while it is on screen (seen
 2026-12-03: `agentbridge panel stop` 6 s after the first start). So the panel rereads the permission every 15 s, and the
 dropdown says when notifications are off, with a button to System Settings. While

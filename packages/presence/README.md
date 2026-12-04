@@ -98,10 +98,11 @@ scroll or drag the empty canvas, ⌘+ ⌘− ⌘0, controls bottom right): below
 who started them, turns, age and "waiting on you", from 150% groups open into agent cards with lines card to card.
 Drag a group chip to move it; its spot is saved per grouping (`agentPanel.chipPositions`), and View → Reset Layout
 (or ↺ by the zoom controls) puts the chips back.
-Read-only, like the dropdown, except for the "Needs you" buttons (Continue / End on a paused Grok-started group): each
+Read-only, like the dropdown, except for the "Needs you" buttons (Approve / Decline on a request, Continue / End on a paused Grok-started group): each
 runs a privileged `agentbridge` command (`ActionRunner`), so the bridge asks for Touch ID; arguments come from a fixed
-table (`cliArguments`), never from the snapshot. The live panel also posts its own notification when such a group
-pauses (`PausedGroupNotifier`, UNUserNotificationCenter; the same two buttons, and clicking it opens the dropdown) and tells the CLI so with
+table (`cliArguments`), never from the snapshot. The live panel also posts its own notifications
+(`NeedsNotifier`, UNUserNotificationCenter) for a new request (no buttons; clicking it opens the request in the dropdown)
+and when such a group pauses (the same two buttons). It tells the CLI so with
 `AGENTBRIDGE_PANEL_NOTIFIES=1`, so the bridge skips its osascript banner. The app shows in the Dock and ⌘-Tab only
 while the window is open.
 
@@ -112,7 +113,7 @@ AgentBridge panel --snapshot-file <file.json>                        # the menu-
 AgentBridge panel --render-png <out.png> --snapshot-file <f> [--tab agents] [--dark]   # draw it off-screen (screenshots)
 AgentBridge panel --print-model --graph [--group-by project|app] [--expand <id,…>|none] [--show-all <id,…>]
                   [--layout auto|bubbles|list] [--filter <text>] [--positions <json>]  # no UI: the window's layout JSON
-AgentBridge panel --render-png <out.png> --snapshot-file <f> --window [same options] [--select edge:<id>|conv:<id>|node:<id>]
+AgentBridge panel --render-png <out.png> --snapshot-file <f> --window [same options] [--select edge:<id>|conv:<id>|node:<id>|need:<id>]
                   [--size 1060x640] [--dark] [--zoom 0.5|1.8]                        # draw the window off-screen
 ```
 

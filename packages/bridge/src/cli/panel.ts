@@ -120,7 +120,7 @@ export function buildPanel(s: WatchStatus, o: { cliVersion: string; nowMs?: numb
   const approvals: WaitingApproval[] = s.pending_approvals.map((a) => {
     const participant = plainText(a.participant);
     const expires = a.expires_in_s === null ? '' : ` · expires in ${duration(a.expires_in_s)}`;
-    return { type: 'approval', id: plainText(a.approval_id), kind: plainText(a.kind), participant, peer: plainText(a.peer), topic: plainText(a.topic), turnLimit: a.turn_limit ?? null, expiresInS: a.expires_in_s, text: `approve in ${participant}'s own prompt${expires}` };
+    return { type: 'approval', id: plainText(a.approval_id), kind: plainText(a.kind), participant, peer: plainText(a.peer), topic: plainText(a.topic), turnLimit: a.turn_limit ?? null, expiresInS: a.expires_in_s, text: `answer in the menu bar or in ${participant}'s own prompt${expires}` };
   });
   const deliveries: WaitingDelivery[] = (s.waiting_deliveries ?? [])
     .filter((d) => d.hold !== null)

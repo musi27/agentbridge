@@ -27,7 +27,7 @@ test('panel view model: sections from a status snapshot', () => {
     ['claude:video-notes', 'grok:researcher', 'active', '6/30', 120], ['grok:researcher', 'codex:trading-bot', 'pending', '0/10', 60]]);
   // approvals, then held deliveries; deliveries in flight (hold null) don't wait on the user
   assert.deepEqual(v.waiting.map((w) => w.type), ['approval', 'delivery']);
-  assert.match(v.waiting[0]!.text, /approve in codex:trading-bot's own prompt · expires in 9m/);
+  assert.match(v.waiting[0]!.text, /answer in the menu bar or in codex:trading-bot's own prompt · expires in 9m/);
   assert.match(v.waiting[1]!.text, /2 messages held until someone types in it/);
   // newest notice first
   assert.match(v.notices[0]!.title, /message waiting/); assert.equal(v.notices[0]!.agoS, 300);

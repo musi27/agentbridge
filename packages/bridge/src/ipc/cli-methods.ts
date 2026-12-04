@@ -38,13 +38,13 @@ const bad = (code: IpcError['code'], message: string): Out => ({ error: { code, 
 
 const zId = z.object({ conversation_id: z.string() });
 const SCHEMAS: Partial<Record<CliMethod, z.ZodType>> = {
-  'cli.status': z.object({ watch: z.boolean().optional(), panel_notifies: z.boolean().optional() }),
+  'cli.status': z.object({ watch: z.boolean().optional(), panel_notifies: z.boolean().optional(), panel_approves: z.boolean().optional() }),
   'cli.logs': z.object({ limit: z.number().int().min(1).max(1000).optional(), since_id: z.number().int().optional(), type: z.string().optional() }),
   'cli.open': z.object({ address: z.string() }),
   'cli.show': zId.extend({ before_seq: z.number().int().optional(), limit: z.number().int().min(1).max(200).optional() }),
   'cli.end': z.union([zId, z.object({ inactive: z.string() })]),
   'cli.extend': zId.extend({ add_turns: z.number().int().min(1).max(200) }),
-  'cli.approve': z.object({ approval_id: z.string() }),
+  'cli.approve': z.object({ approval_id: z.string(), via: z.enum(['cli', 'menu_bar']).optional() }),
   'cli.resume': zId.extend({ via: z.enum(['cli', 'menu_bar']).optional() }),
   'cli.decline': z.object({ approval_id: z.string() }),
   'cli.config_set': z.object({ key: z.string(), value: z.string() }),
@@ -72,13 +72,15 @@ const isFollowUp = (m: CliMethod, p: Record<string, unknown>): boolean => (m ===
  * Reason shown in the Touch ID dialog. macOS renders it as "AgentBridge is trying to <reason>.", so
  * it is a lowercase verb phrase that doesn't name agentbridge again ("its", "itself" refer to the app).
  */
-export function presenceReason(m: CliMethod, p: Record<string, unknown>, engine: Pick<Engine, 'approvals' | 'pausedGroups'>): string {
+export function presenceReason(m: CliMethod, p: Record<string, unknown>, engine: Pick<Engine, 'approvals' | 'pausedGroups' | 'pendingApprovals'>): string {
   switch (m) {
     case 'cli.approve': {
       const a = engine.approvals.get(String(p['approval_id']));
       if (!a) return 'allow a request';
       const what = a.facts.kind === 'extend' ? 'a longer conversation' : 'a conversation';
-      return `approve ${what} with ${a.facts.peer}, up to ${a.facts.turn_limit} turns`;
+      // both sides and the limit, never the topic (agent-written): any program can raise this dialog, so it says what it is for
+      const who = engine.pendingApprovals().find((x) => x.approval_id === a.facts.approval_id)?.participant ?? '?';
+      return `approve ${what} between ${who} and ${a.facts.peer}, up to ${a.facts.turn_limit} turns`;
     }
     case 'cli.resume': {
       const g = engine.pausedGroups().find((x) => x.conversation_id === p['conversation_id']);
@@ -108,6 +110,11 @@ export async function handleCli(ctx: CliContext, method: CliMethod, raw: unknown
   const p = parsed.data as Record<string, unknown>;
   if (!engine.policyStore.current().ok && !ALLOWED_WHILE_TAMPERED.has(method)) return bad('policy_tampered', 'policy integrity check failed; only status, doctor and config verify are available. Run: agentbridge config verify');
   if (NOT_YET.has(method)) return bad('internal', `${method.slice(4)} is not available in this build (needs the relay, M2)`);
+  if (method === 'cli.approve') {
+    // no Touch ID dialog for a request that is gone or can't be approved
+    const blocked = engine.approveBlocked(String(p['approval_id']));
+    if (blocked) return bad(blocked.reason!, blocked.hint ?? blocked.reason!);
+  }
   if (CLI_METHODS[method].privileged && !isFollowUp(method, p)) {
     const denied = await engine.requirePresence(presenceReason(method, p, engine));
     if (denied) return denied;
@@ -124,6 +131,7 @@ export async function handleCli(ctx: CliContext, method: CliMethod, raw: unknown
       // unshown notices for the next plain `status`
       const watch = p['watch'] === true;
       if (watch && p['panel_notifies'] === true) engine.notePanelNotifies();
+      if (watch && p['panel_approves'] === true) engine.notePanelApproves();
       const popups = watch ? [] : store.unshownPopups(); if (!watch) store.markShown(popups.map((x) => x.id));
       const notice = (x: { ts: number; data: string }): object => ({ at: new Date(x.ts).toISOString(), ...(JSON.parse(x.data) as object) });
       const iso = (t: number | null): string | null => (t === null ? null : new Date(t).toISOString());
@@ -270,7 +278,7 @@ export async function handleCli(ctx: CliContext, method: CliMethod, raw: unknown
       return r.status === 'failed' ? bad(r.reason!, r.hint ?? r.reason!) : ok(r);
     }
     case 'cli.approve': {
-      const r = await engine.approveById(String(p['approval_id']));
+      const r = await engine.approveById(String(p['approval_id']), p['via'] === 'menu_bar' ? 'menu_bar' : 'cli');
       return r.status === 'failed' ? bad(r.reason!, r.hint ?? r.reason!) : ok(r);
     }
     case 'cli.resume': {
@@ -279,7 +287,7 @@ export async function handleCli(ctx: CliContext, method: CliMethod, raw: unknown
     }
     case 'cli.decline': {
       const r = engine.declineById(String(p['approval_id']));
-      return r.status === 'failed' ? bad(r.reason!, r.reason!) : ok(r);
+      return r.status === 'failed' ? bad(r.reason!, r.hint ?? r.reason!) : ok(r);
     }
     case 'cli.remove': {
       const r = resolveAddress(store.participants().map((x) => ({ id: x.id, agent: x.agent, name: x.name, state: x.state, cwd: x.cwd })), String(p['address']), { local: true });

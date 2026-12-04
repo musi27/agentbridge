@@ -25,7 +25,7 @@ export const zToolResult = z.object({
   reason: zReason.optional(),
   conversation_id: zUlid.optional(),
   message_id: zUlid.optional(),
-  approval: zApprovalFacts.optional(), // present iff status = pending_approval
+  approval: zApprovalFacts.optional(), // with pending_approval, and awaiting_local_approval while the menu bar asks the user
   candidates: z.array(z.object({ address: zAddress, title: z.string().optional(), short_id: z.string(), folder: z.string().optional() })).optional(), // recipient_ambiguous
   warning: z.string().optional(), // e.g. AUTO_MODE_WARNING
   hint: z.string().optional(),
@@ -87,7 +87,7 @@ export const CLI_METHODS = {
   'cli.status': { privileged: false }, 'cli.agents': { privileged: false }, 'cli.conversations': { privileged: false },
   'cli.doctor': { privileged: false }, 'cli.logs': { privileged: false }, 'cli.open': { privileged: false }, 'cli.config_get': { privileged: false },
   'cli.show': { privileged: true }, 'cli.end': { privileged: true }, 'cli.extend': { privileged: true }, 'cli.resume': { privileged: true },
-  'cli.approve': { privileged: true }, 'cli.decline': { privileged: true }, 'cli.revoke': { privileged: true }, 'cli.remove': { privileged: true },
+  'cli.approve': { privileged: true }, 'cli.decline': { privileged: false }, 'cli.revoke': { privileged: true }, 'cli.remove': { privileged: true },
   'cli.add_grok': { privileged: true }, 'cli.config_set': { privileged: true }, 'cli.config_verify': { privileged: true },
   'cli.identity_rotate': { privileged: true }, 'cli.purge': { privileged: true }, 'cli.stop': { privileged: true },
 } as const;

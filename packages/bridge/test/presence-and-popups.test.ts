@@ -11,12 +11,13 @@ const privileged = (Object.keys(CLI_METHODS) as CliMethod[]).filter((m) => (CLI_
 
 test('every privileged reason is a lowercase verb phrase that does not repeat the app name ("AgentBridge is trying to <reason>.")', () => {
   assert.ok(privileged.length >= 10);
-  const approval = (kind: string) => ({ facts: { kind, peer: 'grok:researcher', turn_limit: 30 } });
+  const approval = (kind: string) => ({ facts: { approval_id: 'x', kind, peer: 'grok:researcher', turn_limit: 30 } });
+  const pendingApprovals = () => [{ approval_id: 'x', participant: 'claude:harbor' }];
   const engines = [
-    { approvals: { get: () => undefined }, pausedGroups: () => [] },
-    { approvals: { get: () => approval('start') }, pausedGroups: () => [] },
-    { approvals: { get: () => approval('accept') }, pausedGroups: () => [] },
-    { approvals: { get: () => approval('extend') }, pausedGroups: () => [{ conversation_id: 'x', members: ['grok:researcher', 'codex:auth'] }] },
+    { approvals: { get: () => undefined }, pausedGroups: () => [], pendingApprovals },
+    { approvals: { get: () => approval('start') }, pausedGroups: () => [], pendingApprovals },
+    { approvals: { get: () => approval('accept') }, pausedGroups: () => [], pendingApprovals },
+    { approvals: { get: () => approval('extend') }, pausedGroups: () => [{ conversation_id: 'x', members: ['grok:researcher', 'codex:auth'] }], pendingApprovals },
   ] as unknown as Parameters<typeof presenceReason>[2][];
   const params = { approval_id: 'x', conversation_id: 'x', key: 'limits.turns', address: 'grok:researcher' };
   for (const m of privileged) {
@@ -28,10 +29,10 @@ test('every privileged reason is a lowercase verb phrase that does not repeat th
       assert.doesNotMatch(r, /[.\n]$/, `${m}: ${r}`);
     }
   }
-  // The wording the owner picked on 2026-11-25 (TODO item 15).
+  // The wording the owner picked on 2026-11-25 (TODO item 15); approve names both sides since item 39.
   const want: Array<[CliMethod, number, string]> = [
-    ['cli.approve', 2, 'approve a conversation with grok:researcher, up to 30 turns'],
-    ['cli.approve', 3, 'approve a longer conversation with grok:researcher, up to 30 turns'],
+    ['cli.approve', 2, 'approve a conversation between claude:harbor and grok:researcher, up to 30 turns'],
+    ['cli.approve', 3, 'approve a longer conversation between claude:harbor and grok:researcher, up to 30 turns'],
     ['cli.approve', 0, 'allow a request'],
     ['cli.decline', 0, 'decline a request'],
     ['cli.config_set', 0, 'change its setting limits.turns'],

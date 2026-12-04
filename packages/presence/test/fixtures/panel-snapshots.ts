@@ -56,6 +56,19 @@ export function small(): Record<string, unknown> {
   };
 }
 
+/** The small setup with requests to answer: a Grok bot's invitation (to a session in auto mode), then more turns. */
+export function requests(): Record<string, unknown> {
+  const s = small() as { agents: Array<Record<string, unknown>>; needs_you: unknown[]; conversations: unknown[] } & Record<string, unknown>;
+  s.conversations.push(conv('01JSMALL2', 'codex:ledgerly', 'claude:ledgerly', 'invoice export format', 18, 20, 2, [ap('start', 'prompt', 'codex:ledgerly', 30), ap('accept', 'menu_bar', 'claude:ledgerly', 29)]));
+  s.agents.find((a) => a['address'] === 'claude:harbor')!['mode'] = 'auto';
+  const q = (n: number, r: Record<string, unknown>) => ({ type: 'approval', approval_id: `01JAPPR0VA1${String(n).padStart(15, '0')}`, answer_with: 'prompt', actions: ['approve', 'decline'], ...r });
+  s.needs_you = [
+    q(1, { kind: 'extend', from: 'codex:ledgerly', to: 'claude:ledgerly', topic: 'invoice export format', turn_limit: 40, expires_at: inMin(4), conversation_id: '01JSMALL2', answer_in: 'codex:ledgerly' }),
+    q(2, { kind: 'accept', from: 'grok:researcher', to: 'claude:harbor', topic: 'Compare competitor pricing pages for the spring launch, and list what changed', turn_limit: 30, expires_at: inMin(8), conversation_id: '01JPEND', answer_in: 'claude:harbor' }),
+  ];
+  return s;
+}
+
 /** 50 agents in harbor (18), trailmap (14), ledgerly (14) and 4 projectless Grok bots; 6 live conversations, 1 invitation, 3 ended. */
 export function big(): Record<string, unknown> {
   const specs: AgentSpec[] = [];

@@ -27,7 +27,7 @@ test('status json: schema shape and stable ordering from a status snapshot', () 
   assert.deepEqual(j.warnings, [{ code: 'auto_mode', agents: ['claude:video-notes'], text: 'Claude Code may not ask before shell commands in these sessions' }]);
   // needs_you: approvals (soonest expiry first), then held messages; deliveries in flight are not listed
   assert.deepEqual(j.needs_you.map((n) => (n.type === 'approval' ? n.approval_id : n.type === 'held_messages' ? n.agent : n.conversation_id)), ['01JAPPROVAL2', '01JAPPROVAL', 'claude:landing']);
-  assert.deepEqual(j.needs_you[1], { type: 'approval', approval_id: '01JAPPROVAL', kind: 'accept', from: 'grok:researcher', to: 'codex:trading-bot', topic: 'funding-rate summary', turn_limit: 10, expires_at: new Date(NOW + 540_000).toISOString(), conversation_id: '01JCONVPENDING', answer_in: 'codex:trading-bot', answer_with: 'prompt' });
+  assert.deepEqual(j.needs_you[1], { type: 'approval', approval_id: '01JAPPROVAL', kind: 'accept', from: 'grok:researcher', to: 'codex:trading-bot', topic: 'funding-rate summary', turn_limit: 10, expires_at: new Date(NOW + 540_000).toISOString(), conversation_id: '01JCONVPENDING', answer_in: 'codex:trading-bot', answer_with: 'prompt', actions: ['approve', 'decline'] });
   assert.equal(j.needs_you[0]!.type === 'approval' && j.needs_you[0]!.answer_with, 'cli'); // dontAsk session: agentbridge approve
   assert.deepEqual(j.needs_you[2], { type: 'held_messages', agent: 'claude:landing', hold: 'unknown_mode', count: 2, text: '2 messages held until someone types in it (waiting for first prompt)' });
   // agents: by project label, Grok bots (no project) last; a closed agent appears only because a listed conversation names it

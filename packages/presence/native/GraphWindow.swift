@@ -3,7 +3,7 @@
 //
 // Left: B1 bubbles, or B2's arc list when there are too many visible nodes (or when picked). Right: a side pane with
 // the overview, a merged line's conversations, an agent or group, or a conversation's B3 sequence view.
-// Read-only: no Approve or Decline, no message text, no Touch ID. Approvals stay in each agent's own prompt.
+// A waiting request is a page in the side pane, with the same details and buttons as the dropdown. No message text.
 import AppKit
 import SwiftUI
 
@@ -13,6 +13,10 @@ enum GraphSelection: Equatable {
   /// A conversation, and the merged line it was picked from (for the back button).
   case conversation(String, from: String?)
   case node(String)
+  /// A waiting request (its "Needs you" row id).
+  case need(String)
+  /// Where "needs you" leads: the one request waiting, else the overview, which lists them.
+  static func needs(_ m: PanelModel) -> GraphSelection { NeedsYouSection.only(m.needsYou).map { .need($0) } ?? .none }
 }
 
 /// What the window remembers while it is open: opened groups, the filter, the selection. Shared by the window's content
@@ -383,12 +387,12 @@ struct GraphToolbar: View {
             .font(.system(size: 11)).foregroundColor(.secondary).lineLimit(1)
         }
         if m.iconCount > 0 {
-          Button { ui.selection = .none } label: {
+          Button { ui.selection = .needs(m) } label: {
             HStack(spacing: 5) { Diamond(color: .abNeed, size: 7); Text("\(m.iconCount) need\(m.iconCount == 1 ? "s" : "") you") }
               .font(.system(size: 11.5)).foregroundColor(.abNeed).lineLimit(1)
           }
           .buttonStyle(.plain)
-          .help("Listed in the side pane. Answer in each agent's own prompt.")
+          .help("Show in the side pane")
         }
         HStack(spacing: 5) {
           Image(systemName: "magnifyingglass").font(.system(size: 10)).foregroundColor(.secondary)
@@ -1489,6 +1493,7 @@ struct SidePane: View {
   let groups: [AgentGroup]
   @Binding var selection: GraphSelection
   let toggleGroup: (String) -> Void
+  @Environment(\.needActions) private var runner
 
   var all: [ConversationRow] { model.live + model.ended }
   func conv(_ id: String) -> ConversationRow? { all.first { $0.id == id } }
@@ -1500,11 +1505,13 @@ struct SidePane: View {
   var body: some View {
     ScrollView {
       VStack(alignment: .leading, spacing: 10) {
+        if let runner { FailuresView(runner: runner) }
         switch selection {
         case .none: overview
         case .edge(let id): edgePane(id)
         case .conversation(let id, let from): conversationPane(id, from: from)
         case .node(let id): nodePane(id)
+        case .need(let id): needPane(id)
         }
       }
       .padding(14)
@@ -1531,7 +1538,7 @@ struct SidePane: View {
   @ViewBuilder var overview: some View {
     title("Overview")
     meta("\(model.live.count) live conversation\(model.live.count == 1 ? "" : "s") · \(model.agentCount) agents" + (model.ended.isEmpty ? "" : " · \(model.ended.count) ended today"))
-    if !model.needsYou.isEmpty { NeedsYouSection(rows: model.needsYou) }
+    needs(model.needsYou)
     if !model.live.isEmpty {
       Text("LIVE").font(.system(size: 10.5, weight: .semibold)).foregroundColor(.secondary).padding(.top, 4)
       ForEach(model.live) { c in pick(c, from: nil) }
@@ -1540,7 +1547,19 @@ struct SidePane: View {
       Text("ENDED TODAY").font(.system(size: 10.5, weight: .semibold)).foregroundColor(.secondary).padding(.top, 4)
       ForEach(model.ended) { c in pick(c, from: nil) }
     }
-    meta("Click a line to see its conversation, a group to open it. Approve or decline in each agent's own prompt.").padding(.top, 6)
+    meta("Click a line to see its conversation, a group to open it.").padding(.top, 6)
+  }
+
+  @ViewBuilder func needs(_ rows: [NeedRow]) -> some View {
+    if !rows.isEmpty { NeedsYouSection(rows: rows, onOpen: { selection = .need($0.id) }) }
+  }
+
+  @ViewBuilder func needPane(_ id: String) -> some View {
+    if let r = model.needsYou.first(where: { $0.id == id }), let q = r.request {
+      back("Overview", to: .none)
+      title(q.title)
+      NeedRequestView(row: r, request: q)
+    } else { overview }
   }
 
   @ViewBuilder func edgePane(_ id: String) -> some View {
@@ -1567,6 +1586,7 @@ struct SidePane: View {
         }
       }
       meta([c.topic.isEmpty ? "(no topic)" : c.topic, c.turns + " turns", c.live ? (c.pending ? "pending" : "live") : (c.ended ?? "ended")].joined(separator: " · "))
+      needs(model.needsYou.filter { $0.conversation == c.id })
       SequenceView(row: c).padding(.top, 4)
       meta("Message text stays in the agents' own transcripts.").padding(.top, 4)
     } else { overview }
@@ -1593,9 +1613,7 @@ struct SidePane: View {
       HStack(spacing: 6) { AppIconView(app: a.app, size: 18); title(a.name); if let tag = a.tag { TagView(text: tag, state: a.state) } }
       meta([a.address, appNames[a.app] ?? a.app, a.project].compactMap { $0 }.joined(separator: " · "))
       if let t = a.title { meta("\u{201C}\(t)\u{201D}") }
-      if a.state == .needsYou {
-        Text("Waiting on you: answer in this agent's own prompt.").font(.system(size: 11.5)).foregroundColor(.abNeed).fixedSize(horizontal: false, vertical: true)
-      }
+      needs(model.needsYou.filter { $0.agent == a.address })
       let cs = all.filter { $0.from == a.address || $0.to == a.address || $0.members.contains(a.address) }
       if !cs.isEmpty { Text("CONVERSATIONS").font(.system(size: 10.5, weight: .semibold)).foregroundColor(.secondary).padding(.top, 4) }
       ForEach(cs) { c in pick(c, from: nil) }
@@ -1700,6 +1718,8 @@ final class GraphWindowController: NSObject, NSWindowDelegate {
   let ui = GraphUI()
   private var window: NSWindow?
   init(store: PanelStore) { self.store = store }
+  /// On screen and not covered.
+  var isVisible: Bool { window?.occlusionState.contains(.visible) == true && window?.isVisible == true }
 
   /// Shows the window; the app joins the Dock and ⌘-Tab while it is open, and leaves them when it closes.
   func show() {
@@ -1732,6 +1752,7 @@ final class GraphWindowController: NSObject, NSWindowDelegate {
       w.delegate = self
       window = w
     }
+    if window?.isVisible != true, ui.selection == .none { ui.selection = .needs(store.model) }
     NSApp.setActivationPolicy(.regular)
     installMainMenu()
     NSApp.activate(ignoringOtherApps: true)

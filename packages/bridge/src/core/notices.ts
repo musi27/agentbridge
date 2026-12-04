@@ -13,6 +13,8 @@ const topicPart = (author: string, topic: string): NoticePart => untrusted(`Topi
 
 export interface InviteOpts {
   facts: ApprovalFacts; conversationId: string; autoModeWarning: boolean; dontAsk: boolean; codex?: boolean;
+  /** The menu-bar panel is running: the user answers there, unless they ask to answer in the session. */
+  menuBar?: boolean;
   /** Group invite (§7.4 E): who invites, and the other members (full addresses). */
   group?: { inviter: string; others: readonly string[]; /** A Grok-started group (§7.4 F): its loop-guard pause, which only the user lifts. */ remotePauseAfter?: number };
 }
@@ -21,25 +23,66 @@ export interface InviteOpts {
 export function inviteNotice(o: InviteOpts): OutboundNotice {
   const f = o.facts;
   const g = o.group;
-  // a group's peer is a member list with spaces: quoted, so where it ends is clear
-  const peer = g ? `"${f.peer}"` : f.peer;
   const parts: NoticePart[] = [
     trusted(g
       ? `${g.inviter} wants to start a group conversation with you${g.others.length ? ` and ${g.others.join(', ')}` : ' (the other invited members declined)'} (turn limit ${f.turn_limit}, shared by everyone). In a group, you will see messages from all members (${[g.inviter, ...g.others].join(', ')}), and every message you send goes to all of them.`
       : `${f.peer} wants to start a conversation (turn limit ${f.turn_limit}).`),
     ...(g?.remotePauseAfter !== undefined ? [trusted(`${g.inviter} is a Grok bot: it started this group from outside this computer, through the relay. After ${g.remotePauseAfter} messages in a row the group pauses, and only the user can continue it, on this computer. Any member can leave the group; it ends for everyone when ${g.inviter} ends it or the last other member leaves.`)] : []),
     topicPart(g ? g.inviter : f.peer, f.topic),
-    // Codex's prompt shows only the first three arguments by name, so a Codex session also passes the display copies.
-    trusted(`To accept, call bridge_confirm with: ${o.codex ? `about=<the topic exactly as above>, agent=${peer}, allowed_turns=${f.turn_limit}, ` : ''}approval_id=${f.approval_id}, kind=${f.kind}, peer=${peer}, direction=${f.direction}, topic=<exactly as above>, turn_limit=${f.turn_limit}.${g ? ' The peer is the text between the quotes, without them.' : ''}`),
+    // a dontAsk session can't show the prompt: the hint says where the user answers instead
+    trusted(o.dontAsk ? dontAskHint(f.approval_id, o.menuBar)
+      : `${o.menuBar ? 'The user can answer this invitation in AgentBridge, in the menu bar: tell them about it, then wait. Only if they ask to answer in this session: to' : 'To'} accept, call bridge_confirm with: ${confirmFields(f, { codex: o.codex, group: !!g, topic: 'exactly as above' })}`),
     trusted(`To decline, call bridge_decline(conversation_id=${o.conversationId}).`),
   ];
   if (o.autoModeWarning) parts.push(trusted(AUTO_MODE_WARNING));
-  if (o.dontAsk) parts.push(trusted(dontAskHint(f.approval_id)));
   return make('invite', 'info', parts);
 }
 
-export const dontAskHint = (approvalId: string): string =>
-  `This session is in dontAsk mode, so Claude Code cannot show the approval prompt. The user can approve in a terminal with: agentbridge approve ${approvalId}`;
+/** The `bridge_confirm` arguments. Codex's prompt shows only the first three by name, so it also gets the display copies. */
+function confirmFields(f: ApprovalFacts, o: { codex?: boolean | undefined; group: boolean; topic: string }): string {
+  // a group's peer is a member list with spaces: quoted, so where it ends is clear
+  const peer = o.group ? `"${f.peer}"` : f.peer;
+  return `${o.codex ? `about=<the topic ${o.topic}>, agent=${peer}, allowed_turns=${f.turn_limit}, ` : ''}approval_id=${f.approval_id}, kind=${f.kind}, peer=${peer}, direction=${f.direction}, topic=<${o.topic}>, turn_limit=${f.turn_limit}.${o.group ? ' The peer is the text between the quotes, without them.' : ''}`;
+}
+
+export const dontAskHint = (approvalId: string, menuBar = false): string =>
+  `This session is in dontAsk mode, so Claude Code cannot show the approval prompt. The user can approve ${menuBar ? 'in AgentBridge, in the menu bar, or ' : ''}in a terminal with: agentbridge approve ${approvalId}`;
+
+/** The menu-bar panel stopped while a request waited for the user there: the session asks after all. */
+export const askHereNotice = (f: ApprovalFacts, o: { codex: boolean; group: boolean; dontAsk: boolean }): OutboundNotice =>
+  make('approval_ask_here', 'info', [trusted(`The request with ${f.peer} can no longer be answered in the menu bar. ${o.dontAsk ? dontAskHint(f.approval_id)
+    : `Ask the user here: call bridge_confirm with: ${confirmFields(f, { codex: o.codex, group: o.group, topic: 'exactly as in the request' })}`}`)]);
+
+/** The result hint while the menu-bar panel asks the user (`canConfirm`: the session could also show its own prompt). */
+export const menuBarHint = (approvalId: string, canConfirm: boolean, codex: boolean): string =>
+  `The request is waiting for the user in AgentBridge, in the menu bar. Tell them, then wait: a notice brings their answer. ${canConfirm
+    ? `Do not call bridge_confirm unless the user asks to answer in this session; then pass exactly the approval fields below${codex ? ', plus about = topic, agent = peer and allowed_turns = turn_limit' : ''}.`
+    : dontAskHint(approvalId, true)}`;
+
+export const ALREADY_APPROVED = 'The user had already approved this outside the session.';
+export const ALREADY_DECLINED = 'The user had already declined this outside the session.';
+/** A No after the user approved elsewhere: a longer conversation needs no further question, a new one may be unwanted. */
+export const approvedBeforeNo = (f: ApprovalFacts): string =>
+  `The user had already approved this outside the session, so it took effect before this No. ${f.kind === 'extend'
+    ? `The turn limit is already ${f.turn_limit}. Tell the user.`
+    : 'Tell the user, and ask whether to end the conversation (bridge_end_conversation).'}`;
+
+/** `waiting`: a group that starts once every invited member has answered. */
+export const acceptedOutsideNotice = (peer: string, waiting = false): OutboundNotice =>
+  make('accepted', 'info', [trusted(`The user accepted the invitation from ${peer}. ${waiting ? 'The group starts when every invited member has answered.' : 'Its first message follows.'}`)]);
+
+/** To the session that asked, when the user answered in the menu bar or with the CLI (`r` null: declined). */
+export function answeredNotice(f: ApprovalFacts, r: OutboundResult | null): OutboundNotice {
+  // an accepted invitation announces itself, so only a failed one gets here
+  const what = f.kind === 'accept' ? `the invitation from ${f.peer}` : f.kind === 'extend' ? `your request for more turns with ${f.peer}` : `your request to start a conversation with ${f.peer}`;
+  if (!r) return make('approval_answered', 'info', [trusted(`The user declined ${what}. Don't ask again unless the user wants to.`)]);
+  if (r.status === 'failed') return make('approval_answered', 'warning', [trusted(`The user approved ${what}, but it failed (${(r.reason ?? 'unknown').replaceAll('_', ' ')}).`)]);
+  const next = f.kind === 'extend' ? `The turn limit is now ${f.turn_limit}.`
+    : r.status === 'awaiting_local_approval' ? 'It starts once the invitation is accepted.'
+      : r.status === 'queued' ? 'Your first message is queued until it can be delivered.' : 'Your first message was sent.';
+  return make('approval_answered', 'info', [trusted(`The user approved ${what}. ${next}`)]);
+}
+type OutboundResult = { status: string; reason?: string | undefined };
 
 /** Auto mode (§7.4 B5): the invite just announces the accepted conversation. */
 export function autoAcceptedNotice(peer: string, topic: string, turnLimit: number): OutboundNotice {

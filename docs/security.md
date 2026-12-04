@@ -235,6 +235,25 @@ short in the prompt. Checked against Codex CLI 0.171.0's source; the prompt's la
 The 2.1.330 binary contains a code path ("Hook satisfied user interaction … via updatedInput") that testing could not
 trigger. The hook cases should be re-checked on Claude Code upgrades.
 
+### Approving from the menu bar
+
+AgentBridge.app can answer the same requests as a session's own prompt, in the menu bar and in its window.
+
+- **It can't approve anything itself.** Approve runs `agentbridge approve <id> --menu-bar` from a fixed table, and the
+  bridge runs its own Touch ID check, once per request. No agent tool or relay call reaches it.
+- **What Touch ID proves.** Someone who can unlock this Mac confirmed that dialog. Any local program, including an agent
+  with shell access, can make the same dialog appear. It names both agents and the turn limit, so read it, and **cancel
+  if you didn't click Approve**.
+- **Declining needs no Touch ID**, because it gives nobody access. A local program could therefore decline requests for
+  you, and declining an invitation also blocks that pair for 10 minutes. The deny rule against agents running `decline`
+  stays.
+- **The notification** for a new request names the agents in its title and quotes the topic in its body. An agent wrote
+  the topic, so read it as that agent's words; it is cleaned, shortened and never in the title. The notification can't
+  approve: clicking it only opens the request in the menu bar. The Touch ID dialog never shows the topic.
+- **The menu bar is asked first.** While the panel runs and may post notifications, it says on its status stream that it can answer requests
+  (`panel_approves`). A program that falsely claims this approves nothing: sessions only wait to show their own prompt
+  until you ask them to.
+
 ### Continuing a paused group from the menu bar
 
 A group that a Grok bot started pauses after `limits.group_pause_after` messages in a row, and no agent can continue
@@ -330,9 +349,9 @@ The bridge tracks each Claude session's permission mode from hook events.
 These CLI commands always need **user presence**: Touch ID, falling back to your macOS account password (macOS
 LocalAuthentication, `deviceOwnerAuthentication`).
 
-`config set`, `config verify`, `approve`, `decline`, `extend`, `resume`, `revoke`, `remove`, `add grok`, `show`, `end`,
-`stop`, `identity rotate`, `purge`, `uninstall`. The menu bar's buttons (Continue and End on a paused group) run these
-same commands, so they need the same check.
+`config set`, `config verify`, `approve`, `extend`, `resume`, `revoke`, `remove`, `add grok`, `show`, `end`,
+`stop`, `identity rotate`, `purge`, `uninstall`. The menu bar's buttons (Approve on a request, Continue and End on a paused group) run
+these same commands, so they need the same check. `decline` needs none.
 
 - The **bridge itself** runs the check when it receives a privileged request, through a small Swift helper it launches.
   The CLI holds no bearer token that could be replayed. The exception is `uninstall`, which has to work without a

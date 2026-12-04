@@ -101,6 +101,7 @@ An approval: `type: "approval"`.
 | `conversation_id` | string or null | Null for `start` (no conversation exists yet) |
 | `answer_in` | address | The agent whose own permission prompt shows this approval |
 | `answer_with` | `prompt` or `cli` | `prompt`: answer in that agent's prompt. `cli`: that session can't show prompts (`dontAsk` mode), so use `agentbridge approve <approval_id>` |
+| `actions` | array | What the menu bar offers here (0.4.1+): see [actions](#actions). Empty until an invitation has reached its session; only `decline` when that session is closed |
 
 A paused group (0.4.0+): `type: "group_paused"`. A group a Grok bot started that the loop guard paused (SPEC §6.7). No agent can continue it: only you, on this Mac.
 
@@ -114,7 +115,7 @@ A paused group (0.4.0+): `type: "group_paused"`. A group a Grok bot started that
 | `paused_at` | time or null | When the message that paused it was accepted |
 | `actions` | array | What the menu bar offers here: see [actions](#actions) |
 
-<a id="actions"></a>**Actions.** `actions` lists verbs the menu bar may run for a row: `resume` runs `agentbridge resume <conversation_id> --menu-bar`, `end` runs `agentbridge end <conversation_id>`. Each is a privileged command, so the bridge asks for Touch ID before anything changes, exactly as when you type it. A reader maps verbs to commands from its own fixed table and ignores verbs it doesn't know; the snapshot never carries a command line. Rows without `actions` are for reading and copying only. Later releases may add verbs to other rows (for example approving an invitation).
+<a id="actions"></a>**Actions.** `actions` lists verbs the menu bar may run for a row: `resume` runs `agentbridge resume <conversation_id> --menu-bar`, `end` runs `agentbridge end <conversation_id>`, `approve` runs `agentbridge approve <approval_id> --menu-bar`, `decline` runs `agentbridge decline <approval_id>`. The bridge asks for Touch ID before anything changes, exactly as when you type the command; `decline` needs none. A reader maps verbs to commands from its own fixed table and ignores verbs it doesn't know; the snapshot never carries a command line. Rows without `actions` are for reading and copying only.
 
 Held messages: `type: "held_messages"`, `{agent, hold, count, text}`. `hold` says why they wait: `unknown_mode` (until someone types in the session), `closed`, `unreachable`, `policy`, `serialized`, `cap`, `retry`, `invite_wait`, `loop_guard` (its group is paused; the menu bar shows the `group_paused` row instead). `text` is the same sentence the terminal panel shows. Messages being delivered right now are not listed.
 
@@ -162,7 +163,7 @@ Held messages: `type: "held_messages"`, `{agent, hold, count, text}`. `hold` say
 | `cli` | A human ran `agentbridge approve` (Touch ID) for `agent`'s approval |
 | `allow_rule` | No prompt: an auto allow rule in the policy matched (`agent` is the initiator) |
 | `bot` | A Grok bot invitee accepted by itself (`agent` is the bot) |
-| `menu_bar` | A human pressed Continue in the AgentBridge menu bar (Touch ID) |
+| `menu_bar` | A human pressed Approve or Continue in AgentBridge.app (Touch ID) |
 
 A Grok-started conversation has no `start` entry: the bot started it, and the human's approval is the `accept`. Conversations from before this version have an empty list.
 

@@ -27,13 +27,16 @@ export interface NeedsApproval {
   answer_in: string;
   /** `prompt`: answer in that prompt; `cli`: that session cannot show prompts (dontAsk), use `agentbridge approve <id>`. */
   answer_with: 'prompt' | 'cli';
+  /** What the menu bar may do: nothing until an invitation reached its session, no `approve` for a closed session. */
+  actions: NeedAction[];
 }
 /**
  * What the menu bar can do for a "needs you" row. Each maps to a privileged CLI command that the bridge confirms with
  * Touch ID (§9.2): `resume` = `agentbridge resume <conversation_id>`, `end` = `agentbridge end <conversation_id>`.
- * Rows without `actions` are copy-only. Built so that later rows (approving an invitation) can add their own verbs.
+ * `approve` = `agentbridge approve <approval_id>`; `decline` = `agentbridge decline <approval_id>` (no Touch ID).
+ * Rows without `actions` are copy-only.
  */
-export type NeedAction = 'resume' | 'end';
+export type NeedAction = 'resume' | 'end' | 'approve' | 'decline';
 /** A group a Grok bot started, paused by the loop guard (§6.7): only the user continues it, on this Mac (M3). */
 export interface NeedsGroupPaused {
   type: 'group_paused'; conversation_id: string; initiator: string;
@@ -132,13 +135,14 @@ export function buildStatusJson(s: WatchStatus, o: { cliVersion: string; nowMs: 
     if (w.type === 'approval') {
       const a = expiresAt.get(w.id);
       const [from, to] = w.kind === 'accept' ? [w.peer, w.participant] : [w.participant, w.peer];
-      const mode = raw.get(w.participant)?.permission_mode ?? '';
+      const mode = raw.get(w.participant)?.permission_mode ?? ''; const closed = ['closed', 'gone'].includes(raw.get(w.participant)?.state ?? 'gone');
       approvals.push({
         type: 'approval', approval_id: w.id, kind: w.kind, from, to, topic: noPaths(w.topic), turn_limit: w.turnLimit,
         // older bridges send only the relative expiry; turn it into a time once here
         expires_at: a?.expires_at ?? (w.expiresInS === null ? null : iso(Math.round(o.nowMs / 1000) * 1000 + w.expiresInS * 1000)),
         conversation_id: a?.conversation_id ? plainText(a.conversation_id) : null,
         answer_in: w.participant, answer_with: NO_PROMPT_MODES.has(mode) ? 'cli' : 'prompt',
+        actions: w.expiresInS === null ? [] : closed ? ['decline'] : ['approve', 'decline'],
       });
     } else if (w.type === 'group_paused') {
       paused.push({ type: 'group_paused', conversation_id: w.id, initiator: w.initiator, members: w.members, paused_after: w.pausedAfter, held: w.held, paused_at: w.pausedAt, actions: ['resume', 'end'] });

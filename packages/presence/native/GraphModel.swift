@@ -11,7 +11,7 @@
 // - P3 group conversations: a live group is a "room" node (members · turns) with a line to each member's node, placed
 //   between them after the layout. The arc list (B2) has no rooms: a group there is a line from its initiator to each
 //   member.
-// Read-only like the dropdown: nothing here approves, declines or reads a transcript.
+// Layout only: nothing here approves, declines or reads a transcript.
 import Foundation
 
 /// Bubbles while the visible nodes number this many or fewer; the arc list above it (design: "about 12").

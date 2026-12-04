@@ -182,8 +182,9 @@ async function watchStatus(socket: string, o: { watch: boolean; json: boolean },
     try {
       if (!client || client.closed) { try { client = await IpcClient.open(socket, 'cli'); } catch { throw new Error('agentbridge is not running (start it with: agentbridge start)'); } }
       // AgentBridge.app's panel sets AGENTBRIDGE_PANEL_NOTIFIES=1 when it may post notifications (it then posts the
-      // group-paused one itself, and the bridge skips its duplicate banner)
-      return await client.request<WatchStatus>('cli.status', { watch: true, ...(process.env['AGENTBRIDGE_PANEL_NOTIFIES'] === '1' ? { panel_notifies: true } : {}) }, 5000);
+      // group-paused one itself, and the bridge skips its duplicate banner), and AGENTBRIDGE_PANEL_APPROVES=1 when it has
+      // Approve buttons (the user is then asked there first)
+      return await client.request<WatchStatus>('cli.status', { watch: true, ...(process.env['AGENTBRIDGE_PANEL_NOTIFIES'] === '1' ? { panel_notifies: true } : {}), ...(process.env['AGENTBRIDGE_PANEL_APPROVES'] === '1' ? { panel_approves: true } : {}) }, 5000);
     } catch (e) { client?.close(); client = null; throw e; }
   };
   try {
@@ -247,6 +248,9 @@ function flagValue(args: string[], name: string): string | undefined {
   return undefined;
 }
 
+/** What AgentBridge.app's buttons run that asks for Touch ID. */
+export const PANEL_BUTTON_METHODS: ReadonlySet<string> = new Set(['cli.approve', 'cli.resume', 'cli.end']);
+
 /** Map a parsed command to an IPC method + params (exported for tests). */
 export function toRequest(p: Parsed): { method: string; params: unknown } {
   const a = [...p.args];
@@ -262,7 +266,12 @@ export function toRequest(p: Parsed): { method: string; params: unknown } {
     case 'doctor': return { method: 'cli.doctor', params: a[0] ? { round_trip: a[0] } : {} };
     case 'logs': { const l = flagValue(a, '--limit'); return { method: 'cli.logs', params: l ? { limit: Number(l) } : {} }; }
     case 'open': need(1, 'open <address>'); return { method: 'cli.open', params: { address: a[0] } };
-    case 'approve': need(1, 'approve <approval-id>'); return { method: 'cli.approve', params: { approval_id: a[0] } };
+    case 'approve': {
+      // --menu-bar: AgentBridge.app's Approve button; only labels the provenance, as for resume
+      const menuBar = a.includes('--menu-bar'); const rest = a.filter((x) => x !== '--menu-bar');
+      if (rest.length !== 1) throw new UsageError('usage: agentbridge approve <approval-id>');
+      return { method: 'cli.approve', params: { approval_id: rest[0], ...(menuBar ? { via: 'menu_bar' } : {}) } };
+    }
     case 'decline': need(1, 'decline <approval-id>'); return { method: 'cli.decline', params: { approval_id: a[0] } };
     case 'extend': need(2, 'extend <conversation-id> <turns>'); return { method: 'cli.extend', params: { conversation_id: a[0], add_turns: Number(a[1]) } };
     case 'resume': {
@@ -479,7 +488,9 @@ export async function main(argv: readonly string[], print: Print = stdoutPrint, 
       return checks.every((c) => c.ok) ? 0 : 1;
     }
     if (req.method === 'cli.status' && ((req.params as { watch?: boolean }).watch || p.json)) return await watchStatus(socket, { watch: (req.params as { watch?: boolean }).watch === true, json: p.json }, print, print === stdoutPrint && !io && process.stdout.isTTY === true);
-    const { result, bridgeVersion } = await callWithVersion(socket, req.method, req.params, req.method === 'cli.doctor' && (req.params as { round_trip?: string }).round_trip ? 150_000 : undefined);
+    const { result, bridgeVersion } = await callWithVersion(socket, req.method, req.params, req.method === 'cli.doctor' && (req.params as { round_trip?: string }).round_trip ? 150_000
+      // AgentBridge.app's buttons: Touch ID dialogs queue one after another, so don't give up while this one waits its turn
+      : PANEL_BUTTON_METHODS.has(req.method) ? 600_000 : undefined);
     let r = result;
     if (req.method === 'cli.doctor' && r && typeof r === 'object' && Array.isArray((r as { checks?: unknown }).checks)) {
       r = { ...r, checks: [versionCheck(bridgeVersion), ...(r as { checks: unknown[] }).checks] };

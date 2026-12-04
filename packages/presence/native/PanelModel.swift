@@ -2,9 +2,9 @@
 // (docs/status-json.md, schema 1) to what the menu-bar dropdown draws. Foundation only, no AppKit or SwiftUI, so
 // `AgentBridge panel --print-model < snapshot.json` can print it as JSON for tests without starting any UI.
 //
-// Read-only by design: nothing here approves, declines or opens a transcript. A waiting approval says where to answer
-// (`answer_in`) and offers to copy that address (or the `agentbridge approve <id>` command when the session can't
-// show prompts); approving stays in the agent's own prompt or behind Touch ID in the CLI.
+// Nothing here changes state or opens a transcript. A waiting approval becomes a row with its details, and Approve and
+// Decline as fixed CLI commands; the bridge asks for Touch ID before it approves. From an older bridge, which sends no
+// `actions`, the row only says where to answer (`answer_in`) and offers to copy that address or command.
 import Foundation
 
 /// The schema this panel understands. A higher one means the CLI is newer than this panel: show "update agentbridge".
@@ -32,7 +32,7 @@ struct Snapshot: Decodable {
     let agent: String?; let hold: String?; let count: Int?; let text: String?
     // group_paused (bridge 0.4.0+): a Grok-started group the loop guard paused; only the user continues it (M3)
     let initiator: String?; let members: [String]?; let paused_after: Int?; let held: Int?; let paused_at: String?
-    /// What the menu bar may do for this row ("resume", "end"); each runs a privileged CLI command (Touch ID).
+    /// What the menu bar may do for this row ("resume", "end", "approve", "decline"). Approvals: nil from a bridge before 0.4.1.
     let actions: [String]?
   }
   struct Project: Decodable { let key: String; let label: String }
@@ -94,7 +94,7 @@ struct AgentGroup: Encodable, Identifiable {
 /// One "Needs you" line: where to act ("Answer in codex:trailmap"), a short meta ("7 min", "1 held") and a copy button.
 struct NeedRow: Encodable, Identifiable {
   let id: String
-  let kind: String          // "approval" | "held"
+  let kind: String          // "approval" | "held" | "group_paused"
   let verb: String          // "Answer in" | "Type in" | "Run agentbridge approve for"
   let target: String        // display name of the agent to act in
   let app: String           // that agent's app ("claude", "codex", …): its icon goes before the name
@@ -105,16 +105,108 @@ struct NeedRow: Encodable, Identifiable {
   let copyLabel: String     // accessibility label: "Copy address …" | "Copy command …"
   let copy: String          // what the copy button puts on the clipboard
   let expiresAt: String?
-  /// Buttons on the row (none: copy only). Each one runs a privileged `agentbridge` command, which the bridge confirms
-  /// with Touch ID; the panel itself never changes anything.
+  /// Buttons on the row (none: copy only). Each one runs an `agentbridge` command; the bridge asks for Touch ID, except
+  /// to decline. The panel itself never changes anything.
   var actions: [NeedAction] = []
-  /// The desktop notification for this row (a paused group only).
+  /// An approval the panel can answer: one line, opened to these details and the buttons.
+  var request: NeedRequest? = nil
+  /// The agent to act in (full address), and the conversation it is about, when there is one.
+  var agent = ""
+  var conversation: String? = nil
+  /// The desktop notification for this row: a request the user can approve, or a paused group.
   var notification: NeedNotification? = nil
-  enum CodingKeys: String, CodingKey { case id, kind, verb, target, app, meta, context, detail, copyLabel = "copy_label", copy, expiresAt = "expires_at", actions, notification }
+  enum CodingKeys: String, CodingKey { case id, kind, verb, target, app, meta, context, detail, copyLabel = "copy_label", copy, expiresAt = "expires_at", actions, notification, request }
 }
 
-/// Bridge-owned facts only (an agent's name and counts), never a topic or message text.
+/// What the user sees before answering an approval. No message text.
+struct NeedRequest: Encodable, Equatable {
+  struct Field: Encodable, Equatable {
+    let label: String; let value: String
+    /// That agent's app, for its icon.
+    var app: String? = nil
+    /// A grey line below: "written by researcher", "a Grok bot".
+    var note: String? = nil
+  }
+  let title: String         // "Invitation for harbor"
+  let fields: [Field]       // From, To, Others, Topic, Turns, Expires
+  let warnings: [String]
+}
+
+/// A group invitation's `from` reads "<inviter> (+ <others>)".
+func inviterAndOthers(_ from: String) -> (String, String?) {
+  guard let r = from.range(of: " (+ "), from.hasSuffix(")") else { return (from, nil) }
+  return (String(from[..<r.lowerBound]), String(from[r.upperBound...].dropLast()))
+}
+
+/// An approval's details.
+func needRequest(_ n: Snapshot.Need, snapshot s: Snapshot, clock: Clock) -> NeedRequest {
+  typealias F = NeedRequest.Field
+  let asked = n.answer_in ?? n.to ?? "?"
+  var from = n.from ?? "?", others: String?
+  if n.kind == "accept" { (from, others) = inviterAndOthers(from) }
+  let conv = n.conversation_id.flatMap { id in (s.conversations ?? []).first { $0.id == id } }
+  func who(_ label: String, _ a: String) -> F {
+    // several agents ("codex:auth, claude:harbor"): no single icon fits
+    let several = a.contains(", ")
+    return F(label: label, value: a, app: several ? nil : appOf(a), note: !several && appOf(a) == "grok" ? "a Grok bot" : nil)
+  }
+  var fields = [who("From", from), who("To", n.to ?? "?")]
+  if let others { fields.append(who("Others", others)) }
+  if let t = n.topic {
+    // an extension's topic is the conversation's: its initiator wrote it
+    let author = n.kind == "extend" ? conv?.from : from
+    fields.append(F(label: "Topic", value: "\u{201C}\(t)\u{201D}", note: author.map { "written by \(bareName($0))" }))
+  }
+  if let l = n.turn_limit { fields.append(F(label: "Turns", value: "up to \(l)" + (n.kind == "extend" ? (conv?.turns?.limit.map { ", now \($0)" } ?? "") : ""))) }
+  let left = clock.expiry(n.expires_at)
+  fields.append(F(label: "Expires", value: left.map { $0 == "expired" ? "expired" : "in \($0)" } ?? "not yet: waiting for the session"))
+  var warnings: [String] = []
+  let name = bareName(asked)
+  if (s.agents ?? []).contains(where: { $0.address == asked && $0.mode == "auto" }) {
+    warnings.append("\(name) is in auto mode: Claude Code may not ask before shell commands.")
+  }
+  if n.actions == ["decline"] { warnings.append("\(name) is closed. Reopen it to approve.") }
+  let title: String
+  switch n.kind ?? "" {
+  case "accept": title = "Invitation for \(name)"
+  case "extend": title = "More turns for \(name)"
+  default: title = "New conversation for \(name)"
+  }
+  return NeedRequest(title: title, fields: fields, warnings: warnings)
+}
+
+/// The buttons the snapshot asks for, as far as this panel knows the verbs and the id is a bridge id.
+func needActions(_ verbs: [String]?, target: String, about: String, labels: [String: (String, String)]) -> [NeedAction] {
+  (verbs ?? []).compactMap { v in
+    guard let (label, help) = labels[v] else { return nil }
+    let a = NeedAction(verb: v, target: target, label: label, help: help, about: about)
+    return cliArguments(a) == nil ? nil : a
+  }
+}
+
+/// Never message text. A request's body quotes its topic, which an agent wrote; a title never does.
 struct NeedNotification: Encodable, Equatable { let title: String; let body: String }
+
+/// Title: who asks whom, by bare names. Body: the topic in quotes; for more turns, also the old and new limit. Clicking it only opens the request.
+func requestNotification(_ n: Snapshot.Need, snapshot s: Snapshot) -> NeedNotification {
+  var from = n.from ?? "?", others: String?
+  if n.kind == "accept" { (from, others) = inviterAndOthers(from) }
+  let to = (n.to ?? "?").components(separatedBy: ", ").map(bareName)
+  let peers = to.count > 2 ? "\(to[0]) and \(to.count - 1) others" : to.joined(separator: " and ")
+  let asks = n.kind == "extend" ? "wants more turns with" : others != nil || to.count > 1 ? "wants to start a group with" : "wants to talk to"
+  var turns: String?
+  if n.kind == "extend", let new = n.turn_limit,
+     let old = (s.conversations ?? []).first(where: { $0.id == n.conversation_id })?.turns?.limit { turns = "from \(old) to \(new) turns" }
+  let facts = [n.topic.flatMap(notificationTopic), turns].compactMap { $0 }.joined(separator: " · ")
+  return NeedNotification(title: "\(bareName(from)) \(asks) \(peers)", body: (facts.isEmpty ? "" : "\(facts). ") + "Click to approve.")
+}
+
+/// The topic (already one line of plain text) in quotes it can't close itself, short enough that the rest still shows.
+func notificationTopic(_ topic: String) -> String? {
+  if topic.isEmpty { return nil }
+  let t = String(topic.map { "\"\u{201C}\u{201D}".contains($0) ? "'" : $0 })
+  return "\u{201C}" + (t.count > 60 ? t.prefix(59).trimmingCharacters(in: .whitespaces) + "…" : t) + "\u{201D}"
+}
 
 func pausedNotification(initiator: String, after k: Int, held h: Int) -> NeedNotification {
   NeedNotification(title: "Continue \(bareName(initiator))'s group?",
@@ -136,12 +228,13 @@ func panelWarning(_ w: Snapshot.Warning) -> PanelWarning? {
 
 /// A button on a "Needs you" row: a verb from the status JSON and the id it acts on. The CLI arguments come from a fixed
 /// table here (`cliArguments`), never from the snapshot, so a snapshot can't make the panel run anything else.
-/// Later verbs (approving an invitation, item 39) add a table entry and a label.
 struct NeedAction: Encodable, Identifiable, Equatable {
-  let verb: String       // "resume" | "end"
-  let target: String     // the conversation id
-  let label: String      // "Continue…" | "End…"
+  let verb: String       // "resume" | "end" | "approve" | "decline"
+  let target: String     // the conversation id, or the approval id
+  let label: String      // "Continue…" | "End…" | "Approve…" | "Decline" ("…": Touch ID comes next)
   let help: String       // tooltip
+  /// What it is about, for a failure shown after the row is gone: "Invitation for harbor".
+  var about = ""
   var id: String { "\(verb):\(target)" }
   enum CodingKeys: String, CodingKey { case verb, target, label, help, args }
   func encode(to e: Encoder) throws {
@@ -163,8 +256,36 @@ func cliArguments(_ a: NeedAction) -> [String]? {
   switch a.verb {
   case "resume": return ["resume", a.target, "--menu-bar"]
   case "end": return ["end", a.target]
+  case "approve": return ["approve", a.target, "--menu-bar"]
+  case "decline": return ["decline", a.target]
   default: return nil
   }
+}
+
+/// A button's command that failed. Kept apart from the row, which may be gone by then (an expired request, say), and shown
+/// until dismissed or tried again.
+struct ActionFailure: Identifiable, Equatable {
+  let id: String            // the action's
+  let title: String         // "Not approved: Invitation for harbor"
+  let reason: String
+  init(_ a: NeedAction, _ reason: String) {
+    let verb = ["approve": "Not approved", "decline": "Not declined", "resume": "Not continued", "end": "Not ended"][a.verb] ?? "Failed"
+    id = a.id; title = a.about.isEmpty ? verb : "\(verb): \(a.about)"; self.reason = reason
+  }
+}
+
+/// The CLI's error line as a sentence. A refused or cancelled Touch ID changed nothing.
+func actionError(_ stderr: String) -> String {
+  let t = stderr.trimmingCharacters(in: .whitespacesAndNewlines)
+  if t.contains("unauthenticated") { return "Not confirmed with Touch ID: nothing changed." }
+  let last = t.split(separator: "\n").last.map(String.init) ?? ""
+  // "agentbridge: unknown_approval: This request…": the sentence alone
+  let text = last.replacingOccurrences(of: "^agentbridge: ([a-z_]+: )?", with: "", options: .regularExpression)
+  if text.isEmpty { return "It failed." }
+  // only a reason code ("conversation_ended"): as words
+  guard text.range(of: "^[a-z_]+$", options: .regularExpression) != nil else { return text }
+  let words = text.replacingOccurrences(of: "_", with: " ")
+  return words.prefix(1).uppercased() + words.dropFirst() + "."
 }
 
 let holdReasons: [String: String] = [
@@ -346,6 +467,7 @@ func approvalText(_ a: Snapshot.Conversation.Approval) -> String {
   switch a.via ?? "" {
   case "prompt": how = "you, in \(agent)'s prompt"
   case "cli": how = "you, agentbridge approve for \(agent)"
+  case "menu_bar": how = "you, in the menu bar for \(agent) (Touch ID)"
   case "allow_rule": how = "an allow rule (\(agent))"
   case "bot": how = "\(agent) by itself"
   default: how = "\(a.via ?? "?") (\(agent))"
@@ -407,11 +529,17 @@ func buildModel(_ s: Snapshot, clock: Clock) -> PanelModel {
       default: context = topic ?? what
       }
       let id = n.approval_id ?? "approval-\(i)"
+      let request = n.actions == nil ? nil : needRequest(n, snapshot: s, clock: clock)
+      let actions = needActions(n.actions, target: id, about: request?.title ?? "", labels: [
+        "approve": ("Approve…", "Approve this request. Asks for Touch ID."), "decline": ("Decline", "Decline this request."),
+      ])
       needRows.append(NeedRow(
         id: id, kind: "approval", verb: cli ? "Run agentbridge approve for" : "Answer in", target: displayName(target), app: appOf(target),
         meta: clock.expiry(n.expires_at) ?? (n.kind == "accept" ? "waiting for the session" : ""), context: context, detail: detail,
         copyLabel: cli ? "Copy command agentbridge approve \(id)" : "Copy address \(target)",
-        copy: cli ? "agentbridge approve \(id)" : target, expiresAt: n.expires_at))
+        copy: cli ? "agentbridge approve \(id)" : target, expiresAt: n.expires_at,
+        actions: actions, request: request, agent: target, conversation: n.conversation_id,
+        notification: actions.contains { $0.verb == "approve" } ? requestNotification(n, snapshot: s) : nil))
     } else if n.type == "group_paused", let cid = n.conversation_id {
       let initiator = n.initiator ?? "?"
       let others = (n.members ?? []).filter { $0 != initiator }.map(displayName)
@@ -420,24 +548,20 @@ func buildModel(_ s: Snapshot, clock: Clock) -> PanelModel {
         "resume": ("Continue…", "Continue the group: its held messages go out and it may run \(k) more messages in a row. Asks for Touch ID."),
         "end": ("End…", "End the group for everyone. Asks for Touch ID."),
       ]
-      let actions = (n.actions ?? []).compactMap { v -> NeedAction? in
-        guard let (label, help) = labels[v] else { return nil }
-        let a = NeedAction(verb: v, target: cid, label: label, help: help)
-        return cliArguments(a) == nil ? nil : a
-      }
+      let actions = needActions(n.actions, target: cid, about: "\(bareName(initiator))'s group", labels: labels)
       needRows.append(NeedRow(
         id: "paused-\(cid)", kind: "group_paused", verb: "Group paused:", target: displayName(initiator), app: appOf(initiator),
         meta: h > 0 ? "\(h) held" : "\(k) in a row",
         context: (others.isEmpty ? "" : "with \(others.joined(separator: ", ")) · ") + "after \(k) in a row",
         detail: "A group \(initiator) started paused after \(k) messages in a row. Only you can continue it, here on this Mac.",
         copyLabel: "Copy command agentbridge resume \(cid)", copy: "agentbridge resume \(cid)", expiresAt: nil, actions: actions,
-        notification: pausedNotification(initiator: initiator, after: k, held: h)))
+        agent: initiator, conversation: cid, notification: pausedNotification(initiator: initiator, after: k, held: h)))
     } else if n.type == "held_messages" {
       let agent = n.agent ?? "?"; let c = n.count ?? 0
       needRows.append(NeedRow(
         id: "held-\(agent)-\(n.hold ?? "")", kind: "held", verb: "Type in", target: displayName(agent), app: appOf(agent), meta: "\(c) held",
         context: "\(c) message\(c == 1 ? "" : "s") " + (holdReasons[n.hold ?? ""] ?? "waiting"),
-        detail: n.text ?? n.hold ?? "", copyLabel: "Copy address \(agent)", copy: agent, expiresAt: nil))
+        detail: n.text ?? n.hold ?? "", copyLabel: "Copy address \(agent)", copy: agent, expiresAt: nil, agent: agent))
     }
   }
 

@@ -5,7 +5,7 @@ import { existsSync, statSync } from 'node:fs';
 import { basename } from 'node:path';
 import {
   LIMITS, NONCE_RE, escapeNonce, renderStandingInstruction, toolParams, sanitizeBody, sanitizeLabel, slugifyName, ulid, shortId, AUTO_MODE_WARNING, zConversationSummary, zUlid, groupPeerLabel,
-  type Adapter, type AgentType, type ApprovalFacts, type ConversationSummary, type EndReason, type Notifier, type OutboundItem,
+  sameFacts, type Adapter, type AgentType, type ApprovalFacts, type ConversationSummary, type EndReason, type Notifier, type OutboundItem,
   type OutboundMessage, type OutboundNotice, type ParticipantLink, type ParticipantRef, type PermissionMode, type PresenceChecker,
   type Reason, type ToolMethod, type ToolResult, type Origin,
 } from '@agentbridge/protocol';
@@ -132,6 +132,8 @@ export class Engine {
   private readonly idemInFlight = new Map<string, Promise<ToolResult>>();
   private readonly dedup = new Map<string, { at: number; peerSeq: number; result: ToolResult }>();
   private readonly confirmed = new Map<string, { at: number; caller: string; facts: ApprovalFacts; result: ToolResult }>();
+  /** Approvals answered outside the session (menu bar, CLI): what its own prompt gets if it is answered afterwards. */
+  private readonly answered = new Map<string, { at: number; caller: string; facts: ApprovalFacts; result: Promise<ToolResult> | null }>();
   /** Grok bots awaiting a reply (§6.5), keyed `<conversation id>|<bot participant id>` (a group may hold several bots). */
   private readonly grokAwaiting = new Map<string, { since: number; timer: TimerHandle }>();
   /** Groups: the 25-min hint and the no-reply notice per Grok member (`conv|bot`), from hand-off until that bot posts. */
@@ -197,6 +199,7 @@ export class Engine {
   stop(): void {
     this.started = false; this.stopped = true;
     this.clock.clearTimeout(this.sweepTimer); this.sweepTimer = null;
+    this.clock.clearTimeout(this.panelGoneTimer);
     for (const ts of this.convTimers.values()) for (const t of ts) this.clock.clearTimeout(t);
     this.convTimers.clear();
     for (const ts of this.groupWaitTimers.values()) for (const t of ts) this.clock.clearTimeout(t);
@@ -230,6 +233,8 @@ export class Engine {
     this.store.purgeIdem(now - LIMITS.idempotencyTtlMs);
     for (const [k, v] of this.dedup) if (now - v.at > LIMITS.grokDedupWindowMs) this.dedup.delete(k);
     for (const [k, v] of this.confirmed) if (now - v.at > LIMITS.approvalTimeoutMs) this.confirmed.delete(k);
+    for (const id of this.onPanel) if (!this.approvals.get(id)) this.onPanel.delete(id);
+    for (const [k, v] of this.answered) if (now - v.at > LIMITS.approvalTimeoutMs) this.answered.delete(k);
     this.sweepTimer = this.clock.setTimeout(() => this.sweep(), 60_000);
   }
 
@@ -681,11 +686,7 @@ export class Engine {
     if (isLocal(p) && decision.kind === 'approval') {
       const appr = this.approvals.issue({ kind: 'start', participant_id: p.id, epoch: caller.epoch, peer: address(to), topic, turn_limit: turnLimit, context: ctx });
       this.event('info', 'approval_issued', { approval_id: appr.facts.approval_id, kind: 'start', peer: address(to) }, p.id);
-      return {
-        status: 'pending_approval', approval: appr.facts,
-        ...(p.permission_mode === 'auto' ? { warning: AUTO_MODE_WARNING } : {}),
-        ...(!canConfirm(p.permission_mode) ? { hint: N.dontAskHint(appr.facts.approval_id) } : {}),
-      };
+      return this.approvalResult(p, appr);
     }
     return this.createConversation(p, to, ctx, origin, decision.kind === 'auto', opts.conversation_id);
   }
@@ -761,7 +762,7 @@ export class Engine {
     this.event('info', 'approval_issued', { approval_id: appr.facts.approval_id, kind: 'accept', peer: address(from), conversation_id: c.id }, to.id, c.id);
     const now = this.clock.now();
     this.store.updateConversation(c.id, { invite_issued_at: now, queued: 0, updated_at: now });
-    const notice = N.inviteNotice({ facts: appr.facts, conversationId: c.id, autoModeWarning: to.permission_mode === 'auto', dontAsk: !canConfirm(to.permission_mode), codex: to.agent === 'codex' });
+    const notice = N.inviteNotice({ facts: appr.facts, conversationId: c.id, autoModeWarning: to.permission_mode === 'auto', dontAsk: !canConfirm(to.permission_mode), codex: to.agent === 'codex', menuBar: this.leftToPanel(appr.facts.approval_id) });
     const d = this.pipeline.enqueue({
       participant_id: to.id, conversation_id: c.id, message_ids: [],
       item: { conversation: this.header(this.store.conversation(c.id)!, to.id), messages: [], notices: [notice], reply_to: null },
@@ -788,9 +789,36 @@ export class Engine {
     return { ...res, conversation_id: c.id, message_id: first.id };
   }
 
+  /**
+   * What a request that needs approval returns. With the menu-bar panel running, the user answers there: an agent that
+   * called bridge_confirm at once would leave its own prompt open, and nothing can close that from outside. The facts
+   * stay in the result, so the user can still ask to answer in the session.
+   */
+  private approvalResult(p: ParticipantRow, a: Approval, conversationId?: string): ToolResult {
+    const id = a.facts.approval_id; const menuBar = this.leftToPanel(id); const can = canConfirm(p.permission_mode);
+    return {
+      status: menuBar ? 'awaiting_local_approval' : 'pending_approval', approval: a.facts,
+      ...(conversationId ? { conversation_id: conversationId } : {}),
+      ...(p.permission_mode === 'auto' ? { warning: AUTO_MODE_WARNING } : {}),
+      ...(menuBar ? { hint: N.menuBarHint(id, can, p.agent === 'codex') } : !can ? { hint: N.dontAskHint(id) } : {}),
+    };
+  }
+
+  /** The answer given outside the session, if this caller's approval got one. */
+  private answerFor(p: ParticipantRow, caller: Caller, id: string): { facts: ApprovalFacts; result: Promise<ToolResult> | null } | undefined {
+    const x = this.answered.get(id);
+    return x && !this.approvals.get(id) && x.caller === `${p.id}|${caller.epoch}` ? x : undefined;
+  }
+
   private async confirm(p: ParticipantRow, caller: Caller, facts: ApprovalFacts): Promise<ToolResult> {
     const prev = this.confirmed.get(facts.approval_id);
     if (prev && prev.caller === `${p.id}|${caller.epoch}` && JSON.stringify(prev.facts) === JSON.stringify(facts)) return prev.result;
+    const done = this.answerFor(p, caller, facts.approval_id);
+    if (done && sameFacts(done.facts, facts)) {
+      if (!done.result) return { status: 'declined', hint: N.ALREADY_DECLINED };
+      const r = await done.result;
+      return r.status === 'failed' ? r : { ...r, hint: [N.ALREADY_APPROVED, r.hint].filter(Boolean).join(' ') };
+    }
     const chk = this.approvals.check(caller, facts);
     if (!chk.ok) {
       this.event('warning', 'confirm_refused', { approval_id: facts.approval_id, reason: chk.reason }, p.id);
@@ -851,7 +879,7 @@ export class Engine {
       if (!lim.ok) return fail('rate_limited', { hint: lim.hint });
       const r = await this.createConversation(from, to, ctx, 'local', false);
       const cid = (r as { conversation_id?: string }).conversation_id;
-      if (cid && via === 'cli') this.store.updateMember(cid, from.id, { approved_via: 'cli' });
+      if (cid && via !== 'prompt') this.store.updateMember(cid, from.id, { approved_via: via });
       return r;
     }
     const c = this.store.conversation(ctx.conversation_id);
@@ -861,6 +889,7 @@ export class Engine {
       if (isGroup(c)) return this.groupMemberAccepted(c, a.participant_id, via);
       this.store.updateMember(c.id, c.invitee_id, { state: 'joined', approved_via: via, joined_at: this.clock.now() });
       const invitee = this.store.participant(c.invitee_id)!;
+      if (via !== 'prompt') this.addRideAlong(c.id, invitee.id, N.acceptedOutsideNotice(address(this.store.participant(c.initiator_id)!)));
       this.addRideAlong(c.id, c.initiator_id, N.acceptedNotice(address(invitee)));
       return this.activate(c, true);
     }
@@ -876,6 +905,13 @@ export class Engine {
   }
 
   private async cancel(p: ParticipantRow, caller: Caller, approvalId: string): Promise<ToolResult> {
+    const done = this.answerFor(p, caller, approvalId);
+    if (done) {
+      const r = done.result ? await done.result : null;
+      if (!r) return { status: 'declined' };
+      // the first answer counts: a later No doesn't undo it, but the agent must not report it as declined
+      if (r.status !== 'failed') return fail('unknown_approval', { hint: N.approvedBeforeNo(done.facts), ...(r.conversation_id ? { conversation_id: r.conversation_id } : {}) });
+    }
     const a = this.approvals.get(approvalId);
     if (!a || a.participant_id !== p.id || a.epoch !== caller.epoch) return fail('unknown_approval');
     if (!canConfirm(p.permission_mode)) {
@@ -1064,11 +1100,7 @@ export class Engine {
     const peerLabel = isGroup(c) ? this.peerLabel(this.joinedMembers(c).filter((x) => x.id !== p.id)) : address(this.store.participant(c.initiator_id === p.id ? c.invitee_id : c.initiator_id)!);
     const appr = this.approvals.issue({ kind: 'extend', participant_id: p.id, epoch: caller.epoch, peer: peerLabel, topic: c.topic, turn_limit: chk.newLimit, context: { kind: 'extend', conversation_id: c.id, new_limit: chk.newLimit } });
     this.event('info', 'approval_issued', { approval_id: appr.facts.approval_id, kind: 'extend', conversation_id: c.id }, p.id, c.id);
-    return {
-      status: 'pending_approval', approval: appr.facts, conversation_id: c.id,
-      ...(p.permission_mode === 'auto' ? { warning: AUTO_MODE_WARNING } : {}),
-      ...(!canConfirm(p.permission_mode) ? { hint: N.dontAskHint(appr.facts.approval_id) } : {}),
-    };
+    return this.approvalResult(p, appr, c.id);
   }
 
   private endByParticipant(p: ParticipantRow, conversationId: string): ToolResult {
@@ -1270,11 +1302,7 @@ export class Engine {
       const peer = this.peerLabel(to);
       const appr = this.approvals.issue({ kind: 'start', participant_id: p.id, epoch: caller.epoch, peer, topic, turn_limit: turnLimit, context: ctx });
       this.event('info', 'approval_issued', { approval_id: appr.facts.approval_id, kind: 'start', peer, group: true }, p.id);
-      return {
-        status: 'pending_approval', approval: appr.facts,
-        ...(p.permission_mode === 'auto' ? { warning: AUTO_MODE_WARNING } : {}),
-        ...(!canConfirm(p.permission_mode) ? { hint: N.dontAskHint(appr.facts.approval_id) } : {}),
-      };
+      return this.approvalResult(p, appr);
     }
     return this.createGroupConversation(p, to, ctx, checked.auto ? 'allow_rule' : null, origin, opts.conversation_id);
   }
@@ -1369,7 +1397,7 @@ export class Engine {
     this.event('info', 'approval_issued', { approval_id: appr.facts.approval_id, kind: 'accept', peer, conversation_id: c.id }, to.id, c.id);
     const now = this.clock.now();
     this.store.updateConversation(c.id, { invite_issued_at: c.invite_issued_at ?? now, queued: 0, updated_at: now });
-    const notice = N.inviteNotice({ facts: appr.facts, conversationId: c.id, autoModeWarning: to.permission_mode === 'auto', dontAsk: !canConfirm(to.permission_mode), codex: to.agent === 'codex', group: { inviter: address(from), others: others.map(address), ...(c.origin === 'relay' ? { remotePauseAfter: pol.limits.group_pause_after } : {}) } });
+    const notice = N.inviteNotice({ facts: appr.facts, conversationId: c.id, autoModeWarning: to.permission_mode === 'auto', dontAsk: !canConfirm(to.permission_mode), codex: to.agent === 'codex', menuBar: this.leftToPanel(appr.facts.approval_id), group: { inviter: address(from), others: others.map(address), ...(c.origin === 'relay' ? { remotePauseAfter: pol.limits.group_pause_after } : {}) } });
     const d = this.pipeline.enqueue({
       participant_id: to.id, conversation_id: c.id, message_ids: [],
       item: { conversation: this.header(this.store.conversation(c.id)!, to.id), messages: [], notices: [notice], reply_to: null },
@@ -1384,6 +1412,8 @@ export class Engine {
     this.store.updateMember(c.id, pid, { state: 'joined', approved_via: via, joined_at: this.clock.now() });
     this.event('info', 'member_joined', {}, pid, c.id);
     const started = await this.startGroupIfReady(this.store.conversation(c.id)!, true);
+    // answered outside the session, and others still have to: it would hear nothing until the group starts
+    if (!started && via !== 'prompt' && this.store.conversation(c.id)?.state === 'pending') this.notify(pid, c, N.acceptedOutsideNotice(address(this.store.participant(c.initiator_id)!), true));
     return started ?? { status: 'awaiting_local_approval', conversation_id: c.id, hint: 'you joined; the group starts when every invited member has answered' };
   }
 
@@ -1957,6 +1987,40 @@ export class Engine {
   /** `cli.status {watch: true, panel_notifies: true}`: the panel's stream is alive and AgentBridge may post notifications. */
   notePanelNotifies(): void { this.panelNotifyAt = this.clock.now(); }
 
+  /**
+   * AgentBridge's menu-bar panel is watching and can approve requests (`cli.status {watch, panel_approves}` in the last
+   * 15 s), so the user is asked there first. A false claim approves nothing: it only makes agents wait for the user
+   * instead of opening their own prompt, which the user can still ask for.
+   */
+  private panelApproves(): boolean { return this.panelApproveAt !== null && this.clock.now() - this.panelApproveAt <= 15_000; }
+  private panelApproveAt: number | null = null;
+  private panelGoneTimer: TimerHandle | null = null;
+  /** Approvals whose session was told to wait for the menu bar. */
+  private readonly onPanel = new Set<string>();
+  notePanelApproves(): void {
+    this.panelApproveAt = this.clock.now();
+    this.clock.clearTimeout(this.panelGoneTimer);
+    this.panelGoneTimer = this.clock.setTimeout(() => this.panelGone(), 15_001);
+  }
+  /** Is this request left to the menu bar? If so, its session is told when the panel stops. */
+  private leftToPanel(id: string): boolean {
+    if (!this.panelApproves()) return false;
+    this.onPanel.add(id);
+    return true;
+  }
+  /** The panel quit, crashed or lost its notifications: requests left to it are asked in their sessions after all. */
+  private panelGone(): void {
+    const ids = [...this.onPanel]; this.onPanel.clear();
+    for (const id of ids) {
+      const a = this.approvals.get(id); const p = a && this.store.participant(a.participant_id);
+      // a closed session's request is dealt with when it reopens
+      if (!a || !p || p.state === 'closed' || p.state === 'gone') continue;
+      const c = a.context.kind === 'start' ? null : this.store.conversation(a.context.conversation_id) ?? null;
+      const group = a.context.kind === 'start' ? !!a.context.member_ids : !!c && isGroup(c);
+      this.notify(p.id, c, N.askHereNotice(a.facts, { codex: p.agent === 'codex', group, dontAsk: !canConfirm(p.permission_mode) }));
+    }
+  }
+
   private async popupOncePer(key: string, title: string, body: string): Promise<void> {
     if (this.popupOnce.has(key)) return; this.popupOnce.add(key); await this.popup(key.split(':')[0]!, title, body);
   }
@@ -2113,7 +2177,12 @@ export class Engine {
     const ctx = a.context;
     if (ctx.kind === 'accept') {
       const c = this.store.conversation(ctx.conversation_id);
-      if (c && c.state === 'pending') { if (isGroup(c)) this.memberDeclined(c, a.participant_id, 'expired'); else this.endConversation(c, 'approval_expired', null); }
+      if (c && c.state === 'pending') {
+        if (isGroup(c)) {
+          this.memberDeclined(c, a.participant_id, 'expired');
+          this.notify(a.participant_id, this.store.conversation(c.id) ?? c, N.approvalExpiredNotice('accept', a.facts.peer));
+        } else this.endConversation(c, 'approval_expired', null);
+      }
       return;
     }
     const c = ctx.kind === 'extend' ? this.store.conversation(ctx.conversation_id) ?? null : null;
@@ -2171,18 +2240,47 @@ export class Engine {
     });
   }
 
-  /** `agentbridge approve <id>` (presence checked by caller): resolve any approval as confirmed. */
-  async approveById(id: string): Promise<ToolResult> {
+  /** Why `agentbridge approve <id>` can't work now, checked before asking for Touch ID and again after it. */
+  approveBlocked(id: string): ToolResult | null {
     if (!this.policyOk()) return fail('policy_tampered');
     const a = this.approvals.get(id);
-    if (!a || a.state !== 'issued') return fail('unknown_approval');
-    return this.resolveApproval(a, 'confirmed', 'cli');
+    if (!a || a.state !== 'issued') return fail('unknown_approval', { hint: 'This request was already answered or has expired.' });
+    const p = this.store.participant(a.participant_id);
+    if (!p || p.state === 'closed' || p.state === 'gone') return fail('approval_unavailable', { hint: `${p ? address(p) : 'The session'} is closed. Reopen it first, or decline the request.` });
+    return null;
   }
+
+  /**
+   * `agentbridge approve <id>` and the menu bar's Approve (presence checked by the caller): resolve any approval as
+   * confirmed, and tell the session that asked, whose own prompt may still be open or was never shown.
+   */
+  async approveById(id: string, via: Extract<ApprovalVia, 'cli' | 'menu_bar'> = 'cli'): Promise<ToolResult> {
+    const blocked = this.approveBlocked(id);
+    if (blocked) return blocked;
+    const a = this.approvals.get(id)!;
+    const result = this.resolveApproval(a, 'confirmed', via);
+    this.answered.set(id, { at: this.clock.now(), caller: `${a.participant_id}|${a.epoch}`, facts: a.facts, result });
+    const r = await result;
+    if (this.approvals.get(id)) { this.answered.delete(id); return r; } // refused (unsafe mode): it stays open
+    // an accepted invitation announces itself: its first message follows
+    if (a.context.kind !== 'accept' || r.status === 'failed') this.notifyAnswer(a, r);
+    return r;
+  }
+
+  /** `agentbridge decline <id>` and the menu bar's Decline. Needs no presence check: a no gives nobody access. */
   declineById(id: string): ToolResult {
     const a = this.approvals.get(id);
-    if (!a || a.state !== 'issued') return fail('unknown_approval');
+    if (!a || a.state !== 'issued') return fail('unknown_approval', { hint: 'This request was already answered or has expired.' });
     this.rejectApproval(a, 'declined');
+    this.answered.set(id, { at: this.clock.now(), caller: `${a.participant_id}|${a.epoch}`, facts: a.facts, result: null });
+    // a declined invitation needs nothing from the invited session, so it isn't woken for it
+    if (a.context.kind !== 'accept') this.notifyAnswer(a, null);
     return { status: 'declined' };
+  }
+
+  private notifyAnswer(a: Approval, r: ToolResult | null): void {
+    const cid = a.context.kind !== 'start' ? a.context.conversation_id : r?.conversation_id;
+    this.notify(a.participant_id, cid ? this.store.conversation(cid) ?? null : null, N.answeredNotice(a.facts, r));
   }
 
   /** `agentbridge end <id>`: manual end (pending invitations end as declined). */

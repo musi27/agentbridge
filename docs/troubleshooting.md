@@ -100,7 +100,8 @@ user interaction instead of prompting.
 agentbridge approve <approval-id>
 ```
 
-It needs Touch ID or your password. The approval ID is in the notice. `agentbridge decline <approval-id>` declines.
+It needs Touch ID or your password. The approval ID is in the notice. `agentbridge decline <approval-id>` declines. You
+can also answer in the menu bar.
 The approval stays open for 10 minutes.
 
 ## The confirm is refused (`approval_mismatch`)

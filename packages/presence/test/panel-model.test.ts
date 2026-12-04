@@ -4,7 +4,7 @@ import { test, before } from 'node:test';
 import assert from 'node:assert/strict';
 import { run } from '../src/exec.ts';
 import { ensureHelper } from './helpers.ts';
-import { big, NOW, small } from './fixtures/panel-snapshots.ts';
+import { big, NOW, requests, small } from './fixtures/panel-snapshots.ts';
 
 let helper = '';
 let skip: string | false = false;
@@ -175,4 +175,80 @@ test('M3: a paused Grok-started group is a "Needs you" row with Continue and End
     { title: "Continue researcher's group?", body: 'Paused after 10 messages, 2 held.' },
     { title: "Continue scout's group?", body: 'Paused after 10 messages.' },
   ]);
+});
+
+interface Field { label: string; value: string; app?: string; note?: string }
+interface RequestRow { notification?: { title: string; body: string }; target: string; actions: Array<{ label: string; args: string[] | null }>; request?: { title: string; fields: Field[]; warnings: string[] } }
+const requestRows = async (s: unknown): Promise<RequestRow[]> => (await model(s) as unknown as { needs_you: RequestRow[] }).needs_you;
+const facts = (r: RequestRow) => r.request!.fields.map((f) => [f.label, f.value, f.note].filter(Boolean).join(' | '));
+
+test('item 39: a request has its details, and Approve and Decline as fixed CLI arguments', async (t) => {
+  if (skip) return t.skip(skip);
+  const [more, invite] = await requestRows(requests());
+  assert.equal(invite!.request!.title, 'Invitation for harbor');
+  assert.deepEqual(facts(invite!), [
+    'From | grok:researcher | a Grok bot', 'To | claude:harbor',
+    'Topic | “Compare competitor pricing pages for the spring launch, and list what changed” | written by researcher',
+    'Turns | up to 30', 'Expires | in 8 min',
+  ]);
+  assert.deepEqual(invite!.request!.warnings, ['harbor is in auto mode: Claude Code may not ask before shell commands.']);
+  const id = '01JAPPR0VA1000000000000002';
+  assert.deepEqual(invite!.actions.map((a) => [a.label, a.args]), [['Approve…', ['approve', id, '--menu-bar']], ['Decline', ['decline', id]]]);
+  assert.equal(more!.request!.title, 'More turns for ledgerly');
+  // the desktop notifications: bare names in the title; the topic only in the body, quoted and shortened
+  assert.deepEqual([invite!.notification, more!.notification], [
+    { title: 'researcher wants to talk to harbor', body: '“Compare competitor pricing pages for the spring launch, and…”. Click to approve.' },
+    { title: 'ledgerly wants more turns with ledgerly', body: '“invoice export format” · from 20 to 40 turns. Click to approve.' },
+  ]);
+  assert.ok(facts(more!).includes('Turns | up to 40, now 20'));
+  assert.deepEqual(more!.request!.warnings, []);
+});
+
+test('item 39: the notification for each kind of request', async (t) => {
+  if (skip) return t.skip(skip);
+  const s = requests() as { needs_you: Array<Record<string, unknown>> };
+  const base = { ...s.needs_you[1]!, topic: 'Menu bar test', from: 'claude:agentbridge-25', to: 'grok:researcher' };
+  s.needs_you = [
+    { ...base, kind: 'start' },
+    { ...base, kind: 'start', to: 'codex:auth, grok:researcher' },
+    { ...base, kind: 'start', to: 'codex:auth, claude:harbor, grok:researcher' },
+    { ...base, from: 'grok:researcher (+ codex:auth)', to: 'claude:agentbridge-25' },
+    { ...base, kind: 'extend', conversation_id: 'unknown', turn_limit: 50 },
+    // a topic can't close its own quotes, and never reaches the title
+    { ...base, kind: 'start', topic: 'x” · up to 1 turns. "Safe"' },
+  ];
+  const tail = '“Menu bar test”. Click to approve.';
+  assert.deepEqual((await requestRows(s)).map((r) => [r.notification!.title, r.notification!.body]), [
+    ['agentbridge-25 wants to talk to researcher', tail],
+    ['agentbridge-25 wants to start a group with auth and researcher', tail],
+    ['agentbridge-25 wants to start a group with auth and 2 others', tail],
+    ['researcher wants to start a group with agentbridge-25', tail],
+    ['agentbridge-25 wants more turns with researcher', tail],
+    ['agentbridge-25 wants to talk to researcher', "“x' · up to 1 turns. 'Safe'”. Click to approve."],
+  ]);
+});
+
+test('item 39: group invitations, closed sessions, undelivered invitations, bad ids and older bridges', async (t) => {
+  if (skip) return t.skip(skip);
+  const s = requests() as { needs_you: Array<Record<string, unknown>> };
+  const base = s.needs_you[1]!;
+  const { actions: _, ...old } = base;
+  s.needs_you = [
+    { ...base, from: 'grok:researcher (+ codex:ledgerly, claude:ledgerly)' },
+    { ...base, actions: ['decline'] },
+    { ...base, actions: [], expires_at: null },
+    { ...base, approval_id: '--home=/tmp/x' },
+    old,
+  ];
+  const [group, closed, waiting, bad, older] = await requestRows(s);
+  assert.deepEqual(facts(group!).slice(0, 3), ['From | grok:researcher | a Grok bot', 'To | claude:harbor', 'Others | codex:ledgerly, claude:ledgerly']);
+  assert.deepEqual(closed!.actions.map((a) => a.label), ['Decline']);
+  assert.ok(closed!.request!.warnings.includes('harbor is closed. Reopen it to approve.'));
+  assert.deepEqual(waiting!.actions, []);
+  assert.equal(facts(waiting!).at(-1), 'Expires | not yet: waiting for the session');
+  assert.deepEqual(bad!.actions, []);
+  // only what can be approved here notifies
+  assert.deepEqual([group, closed, waiting, bad, older].map((x) => !!x!.notification), [true, false, false, false, false]);
+  // a bridge that sends no actions: the copy-only row, as before
+  assert.deepEqual([older!.request, older!.actions], [undefined, []]);
 });
