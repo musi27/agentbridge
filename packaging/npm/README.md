@@ -7,6 +7,15 @@ cloud, reach it.
 
 **macOS only (v1). Not affiliated with xAI, SpaceX Super Intelligence, Cursor (Anysphere) or Anthropic.**
 
+## Try it
+
+```bash
+npx @musi27/agentbridge demo
+```
+
+A scripted one-minute conversation between three agents, on the real engine. It needs only Node.js 24+, saves nothing,
+and also runs on Linux and Windows.
+
 ## Install
 
 Requirements: macOS 13+, Node.js 24+, Claude Code 2.1.330+.

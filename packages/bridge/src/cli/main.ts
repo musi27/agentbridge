@@ -16,7 +16,7 @@ import type { WatchStatus } from './panel.ts';
 import type { RelayRuntime as RelayRuntimeT } from '../relay/runtime.ts';
 
 export const PRIVILEGED = new Set(['config set', 'config verify', 'approve', 'decline', 'extend', 'resume', 'revoke', 'remove', 'add', 'show', 'end', 'stop', 'identity', 'purge', 'uninstall']);
-export const COMMANDS = ['status', 'agents', 'conversations', 'doctor', 'logs', 'open', 'start', 'stop', 'config', 'approve', 'decline', 'extend', 'resume', 'end', 'show', 'remove', 'revoke', 'add', 'identity', 'purge', 'init', 'uninstall', 'panel', 'serve', 'help'];
+export const COMMANDS = ['status', 'agents', 'conversations', 'doctor', 'logs', 'open', 'start', 'stop', 'config', 'approve', 'decline', 'extend', 'resume', 'end', 'show', 'remove', 'revoke', 'add', 'identity', 'purge', 'init', 'uninstall', 'panel', 'demo', 'serve', 'help'];
 
 export interface Parsed { cmd: string; args: string[]; json: boolean; home?: string }
 export class UsageError extends Error {}
@@ -52,6 +52,8 @@ export function parseArgs(argv: readonly string[]): Parsed {
 
 const HELP = `agentbridge — conversations between your Claude Code sessions, Codex CLI sessions and Grok bots
 
+Try it:
+  demo   a one-minute scripted conversation: no setup or accounts needed, nothing is saved
 Unprivileged:
   status [--watch] | agents | conversations | doctor [grok:<name>] | logs [--limit N] | open <address> | start | config get
   status --watch: live view of agents, conversations, what waits on you, notices and health (Ctrl-C to quit)
@@ -460,6 +462,19 @@ async function panelCommand(home: string | undefined, args: readonly string[], j
   return r.ok ? 0 : 1;
 }
 
+/** The npm package installs everywhere so that anyone can run the demo; everything else needs macOS. */
+export function needsMac(cmd: string, platform: NodeJS.Platform = process.platform): string | null {
+  return platform === 'darwin' || cmd === 'demo' ? null
+    : 'agentbridge runs only on macOS for now (Linux and Windows are planned). You can try the demo here: agentbridge demo';
+}
+
+/** `agentbridge demo`. Loaded only on a Node version that has what the engine needs (npx only warns about `engines`). */
+async function demo(p: Parsed, print: Print, printErr: Print): Promise<number> {
+  if (p.args.length || p.json || p.home) throw new UsageError('usage: agentbridge demo (no options)');
+  if (Number(process.versions.node.split('.')[0]) < 24) { printErr(`agentbridge needs Node.js 24 or later (this is ${process.version})`); return 1; }
+  return (await import('./demo.ts')).demoCommand(print, printErr);
+}
+
 const stdoutPrint: Print = (s) => { process.stdout.write(`${s}\n`); };
 
 export async function main(argv: readonly string[], print: Print = stdoutPrint, printErr: Print = (s) => process.stderr.write(`${s}\n`), io?: Io): Promise<number> {
@@ -470,6 +485,9 @@ export async function main(argv: readonly string[], print: Print = stdoutPrint, 
   try { p = parseArgs(argv); } catch (e) { printErr(`agentbridge: ${(e as Error).message}`); return 2; }
   try {
     if (p.cmd === 'help' || p.cmd === '--help') { print(HELP); return 0; }
+    const noMac = needsMac(p.cmd);
+    if (noMac) { printErr(noMac); return 1; }
+    if (p.cmd === 'demo') return await demo(p, print, printErr);
     if (p.cmd === 'init') return await init(p.home, p.args, print);
     if (p.cmd === 'uninstall') return await uninstall(p.home, p.args, p.json, print);
     if (p.cmd === 'panel') return await panelCommand(p.home, p.args, p.json, print);

@@ -3,7 +3,7 @@
 // helper, `--version`, the plugin + marketplace layout and version, and that no `@agentbridge/*` import survived bundling.
 // Usage: node packaging/npm/scripts/verify.ts <musi27-agentbridge-x.y.z.tgz>   (exit 1 on any failure)
 import { execFileSync, spawnSync } from 'node:child_process';
-import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -63,6 +63,15 @@ export function verifyTarball(tgz: string): VerifyResult {
       for (const c of checkSignature(app)) add(`helper_${c.id}`, c.ok, c.detail);
       const xattr = spawnSync('xattr', ['-l', helper], { encoding: 'utf8' }).stdout;
       add('helper_not_quarantined', !xattr.includes('com.apple.quarantine'), 'npm install sets no com.apple.quarantine (so no notarisation needed for this route)');
+    }
+
+    // `agentbridge demo` in a real terminal (expect), answering its one question; it must leave the home and temp folder empty
+    if (process.platform === 'darwin') {
+      const dh = join(home, 'demo'); const dt = join(home, 'tmp'); mkdirSync(dh); mkdirSync(dt);
+      const demo = spawnSync('/usr/bin/expect', ['-c', `set timeout 60; spawn ${bin} demo; expect "y/N] " {send "y\\r"}; expect eof; exit [lindex [wait] 3]`],
+        { encoding: 'utf8', timeout: 90_000, env: { ...env, HOME: dh, TMPDIR: dt, AGENTBRIDGE_HOME: join(dh, 'ab') } });
+      const left = [...readdirSync(dh), ...readdirSync(dt)];
+      add('demo', demo.status === 0 && /Conversation ended/.test(demo.stdout) && !/warning/i.test(demo.stdout) && left.length === 0, `agentbridge demo exit ${demo.status}, left behind: ${left.join(', ') || 'nothing'}`);
     }
 
     // `agentbridge start` from the installed package: detached serve in a temp home (file secrets, never the keychain);

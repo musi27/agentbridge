@@ -11,3 +11,27 @@ jobs:
       - run: npm run check
       - name: Build, pack and verify the npm package (no publish)
         run: npm run pack:release
+      - uses: actions/upload-artifact@v4
+        with: { name: npm-package, path: packaging/npm/out/*.tgz }
+  # agentbridge needs macOS, but `agentbridge demo` runs everywhere: try it from the packed package
+  demo:
+    needs: check
+    strategy:
+      fail-fast: false
+      matrix: { os: [ubuntu-latest, windows-latest] }
+    runs-on: ${{ matrix.os }}
+    defaults: { run: { shell: bash } }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 24, cache: npm }
+      - run: npm ci
+      - run: node --conditions=agentbridge-source --test packages/bridge/test/demo.test.ts
+      - uses: actions/download-artifact@v4
+        with: { name: npm-package, path: pkg }
+      - run: npm install -g ./pkg/*.tgz
+      - name: Every other command says it needs macOS
+        run: if agentbridge init 2> err.txt; then exit 1; fi; cat err.txt; grep -q 'only on macOS' err.txt
+      - name: Run the demo in a terminal
+        if: runner.os == 'Linux'
+        run: (sleep 5; echo y; sleep 20) | script -qec 'agentbridge demo' out.txt; grep -q 'Conversation ended' out.txt
