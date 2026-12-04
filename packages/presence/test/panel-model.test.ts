@@ -280,3 +280,17 @@ test('item 40: "Open session" opens only from its own table, with an id in its e
     ['Open Terminal', 'com.apple.Terminal', null], null, null, null,
   ]);
 });
+
+test('working and idle agents carry the time; held messages still need you', async (t) => {
+  if (skip) { t.skip(skip); return; }
+  const snap = small() as { agents: Array<Record<string, unknown>>; needs_you: unknown[] };
+  const set = (address: string, activity: string, min: number): void => { Object.assign(snap.agents.find((a) => a['address'] === address)!, { activity, activity_since: new Date(Date.parse(NOW) - min * 60_000).toISOString() }); };
+  set('claude:harbor docs', 'working', 4); set('claude:ledgerly', 'idle', 12); set('codex:ledgerly', 'working', 0);
+  const row = (m: Model, address: string): unknown[] => { const r = m.by_project.flatMap((g) => g.agents).find((a) => a.address === address)!; return [r.state, r.tag]; };
+  const m = await model(snap);
+  assert.deepEqual(row(m, 'claude:harbor docs'), ['working', 'working 4m']);
+  assert.deepEqual(row(m, 'claude:ledgerly'), ['idle', 'idle 12m']);
+  assert.deepEqual(row(m, 'codex:ledgerly'), ['working', 'working']); // the first minute
+  snap.needs_you = [{ type: 'held_messages', agent: 'claude:ledgerly', hold: 'policy', count: 1, text: 'x' }];
+  assert.deepEqual(row(await model(snap), 'claude:ledgerly'), ['needs_you', 'held']);
+});

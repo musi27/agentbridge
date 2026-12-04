@@ -141,9 +141,12 @@ Held messages: `type: "held_messages"`, `{agent, hold, count, text, open}`. `hol
 | `title` | string or null | Claude Code's session title |
 | `mode` | string or null | Permission mode of a Claude Code or Codex session (`default`, `acceptEdits`, `plan`, `auto`, `dontAsk`, …); null for bots and before a session's first prompt |
 | `state` | string | `live`, `unreachable` (the session doesn't accept cross-session messages), `closed` |
-| `activity` | string | What the panel shows: `waiting_first_prompt`, `approval` (an approval waits in its prompt), `in_conversation`, `unreachable`, `live`, `closed` |
+| `activity` | string | What the panel shows: `waiting_first_prompt`, `approval` (an approval waits in its prompt), `in_conversation`, `unreachable`, `working` (a turn is running), `idle`, `live` (a bot, or not known yet), `closed` |
+| `activity_since` | time or null | Since when it is `working` or `idle`; null for every other `activity` |
 | `folder` | string or null | Name of the session's working folder |
 | `project` | object or null | `{key, label}`: see below. Null for Grok bots and sessions with no known folder |
+
+**Working and idle.** A submitted prompt makes an agent `working` (an agentbridge message that starts a turn counts too), and the end of the turn makes it `idle`. It stays `working` while it waits at a permission prompt, and is `idle` while only a background task runs. When you interrupt a turn, or it ends in an error, the bridge sees that in the session's transcript; it also sees there when a turn goes on after a Stop hook blocked its end. Anything it misses clears once the transcript hasn't grown for 30 minutes, or 12 hours while a Claude Code tool call waits (a permission prompt, a subagent). A Codex session that waits longer than 30 minutes shows as idle. The snapshot never contains a prompt or an answer. After a bridge restart an agent is `live` until its next prompt or the end of its turn.
 
 **Projects.** A project is the git repository the session's working folder is in. `project.label` is the repository folder's name. `project.key` is an opaque id: `p_` and 16 hex characters, the start of the SHA-256 of the repository's root path. It contains no path and can't be turned back into one by reading it. It is stable: the same repository on this Mac always gets the same key, across snapshots and bridge restarts, and two repositories get different keys (two folders with the same name included, which is why you group by `key` and display `label`). The hash is not salted, so two Macs with a repository at the same path give the same key; that's fine, keys only group agents within one snapshot. The bridge keeps the real root path in its local database and never sends it out. Sessions in the same repository share a key: subfolders, `-2` sessions, and linked worktrees (`git worktree add`, `.claude/worktrees/…`) all resolve to the main repository's folder. A submodule is its own project. A folder outside any repository is its own project (keyed by that folder's path). Symlinks are resolved, so two spellings of one folder give one key. The bridge works the key out once, when it first learns a session's folder, by reading `.git` files (it doesn't run `git`).
 
@@ -258,6 +261,7 @@ Made-up data (`agentbridge status --json`, trimmed to a few agents and conversat
       "mode": "default",
       "state": "live",
       "activity": "live",
+      "activity_since": null,
       "folder": "agentbridge",
       "project": {
         "key": "p_cc29a77f2c3b0f8b",
@@ -273,6 +277,7 @@ Made-up data (`agentbridge status --json`, trimmed to a few agents and conversat
       "mode": null,
       "state": "closed",
       "activity": "closed",
+      "activity_since": null,
       "folder": "old-docs",
       "project": {
         "key": "p_cd660e17800ea364",
@@ -288,6 +293,7 @@ Made-up data (`agentbridge status --json`, trimmed to a few agents and conversat
       "mode": null,
       "state": "live",
       "activity": "in_conversation",
+      "activity_since": null,
       "folder": null,
       "project": null
     }

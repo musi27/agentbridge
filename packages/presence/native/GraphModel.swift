@@ -35,6 +35,8 @@ struct GraphNode: Encodable, Identifiable {
   var x: Double = 0, y: Double = 0, r: Double = 0
   /// Bubbles, closed groups: the donut chip's size (r is then half its height). 0 for every other node.
   var w: Double = 0, h: Double = 0
+  /// Under an agent's dot: its state. Not the app's name, which its icon already says; a project's name stays.
+  var caption: String { tag.map { sub == app.flatMap { appNames[$0] } ? $0 : "\(sub) · \($0)" } ?? sub }
 }
 
 struct AppCount: Encodable, Equatable { let app: String; let count: Int }
@@ -321,7 +323,7 @@ func agentCardLine(_ a: AgentRow, _ convs: [ConversationRow]) -> String {
   let mine = convs.filter { !$0.pending && ($0.from == a.address || $0.to == a.address || $0.members.contains(a.address)) }
   let state: String
   switch a.state {
-  case .needsYou: state = "needs you"; case .talking: state = "talking"; case .working: state = "working"
+  case .needsYou: state = "needs you"; case .talking: state = "talking"; case .working: state = a.tag ?? "working"
   case .idle: state = a.tag ?? "idle"; case .closed: state = "closed" }
   guard let c = mine.first else { return state }
   let extra = mine.count > 1 ? " · \(mine.count) convos" : ""

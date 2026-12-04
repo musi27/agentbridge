@@ -28693,6 +28693,10 @@ var LIMITS = {
   unknownModePopupMs: 30 * 1e3,
   // popup when a delivery waits this long on a session that hasn't reported its mode
   titleRefreshMs: 15 * 1e3,
+  turnSilentMs: 30 * 60 * 1e3,
+  // a working agent whose transcript hasn't grown for this long shows as idle
+  turnToolMs: 12 * 60 * 60 * 1e3,
+  // the same while a tool call hasn't answered (a permission prompt, a subagent)
   codexContextWaitMs: 3e3,
   // Codex SessionStart hook waits this long for the MCP server to register (§11a) // re-read a session's Claude Code title at most this often
   invitesPendingPerRemote: 3,
@@ -28844,6 +28848,8 @@ var zSessionEvent = external_exports.object({
   // event=start
   permission_mode: zPermissionMode.optional(),
   // event=state (and any event that carries it)
+  phase: external_exports.enum(["working", "idle"]).optional(),
+  // event=state: a prompt was submitted, or the turn ended
   transcript_path: external_exports.string().optional(),
   cwd: external_exports.string().optional(),
   place: zPlace
@@ -31363,7 +31369,7 @@ function renderToolResult(r, nonce2, host2 = "claude") {
 }
 
 // src/version.ts
-var PLUGIN_VERSION = "0.4.2";
+var PLUGIN_VERSION = "0.4.3";
 var PLUGIN_NAME = "agentbridge";
 var MCP_SERVER_NAME = "agentbridge";
 var TOOL_NAME_PREFIX = `mcp__plugin_${PLUGIN_NAME}_${MCP_SERVER_NAME}__`;

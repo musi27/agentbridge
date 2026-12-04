@@ -864,7 +864,7 @@ struct GraphCanvas: View {
   func isSelected(_ n: GraphNode) -> Bool { if case .node(let id) = selection { return id == n.id }; return false }
 
   func ring(_ n: GraphNode) -> Color {
-    if let st = n.state { return st == .idle ? .abWork : st == .closed ? Color.secondary : stateColor(st) }
+    if let st = n.state { return st == .idle ? GraphPalette.idle : st == .closed ? Color.secondary : stateColor(st) }
     if let b = n.bar { return b.needs_you > 0 ? .abNeed : b.talking > 0 ? GraphPalette.line : b.working > 0 ? .abWork : Color.secondary }
     return Color.secondary
   }
@@ -973,7 +973,7 @@ struct GraphCanvas: View {
         .overlay(Circle().strokeBorder(GraphPalette.line.opacity(0.8), lineWidth: lit(n) ? Hover.ring : 0).padding(-3))
         VStack(spacing: 0) {
           Text(n.label).font(.system(size: 10.5)).lineLimit(1).truncationMode(.middle)
-          Text(n.sub).font(.system(size: 9.5)).foregroundColor(.secondary).lineLimit(1)
+          Text(n.caption).font(.system(size: 9.5)).foregroundColor(.secondary).lineLimit(1)
         }
         .frame(maxWidth: 118).padding(.horizontal, 3)
         .background(RoundedRectangle(cornerRadius: 3).fill(GraphPalette.canvas.opacity(0.9)))
@@ -1369,7 +1369,7 @@ struct GraphLegend: View {
       item { Capsule().fill(GraphPalette.line).frame(width: 16, height: 3) } label: { "live conversation" }
       item { Capsule().stroke(Color.abNeed, style: StrokeStyle(lineWidth: 1.5, dash: [3, 2])).frame(width: 16, height: 2) } label: { "invite or waiting on you" }
       item { Circle().strokeBorder(Color.abNeed, lineWidth: 2).frame(width: 9, height: 9) } label: { "needs you" }
-      item { Circle().strokeBorder(Color.abWork, lineWidth: 2).frame(width: 9, height: 9) } label: { "working / idle" }
+      item { Circle().strokeBorder(Color.abWork, lineWidth: 2).frame(width: 9, height: 9) } label: { "working" }
     }
     .font(.system(size: 10.5)).foregroundColor(.secondary)
     .padding(.horizontal, 8).padding(.vertical, 4)

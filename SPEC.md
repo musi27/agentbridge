@@ -557,6 +557,7 @@ Within the §2.3 boundary this protects against agents casually or accidentally 
   1. **The SessionStart hook** (a direct child of `claude`) calls `session_event { claude_pid, session_id, source, transcript_path, cwd }`.
      - `claude_pid` is the hook's parent PID.
      - The hook gets **no** `permission_mode` on SessionStart.
+     - Later events say whether a turn runs (0.4.3): `phase: working` on UserPromptSubmit, `idle` on Stop. The bridge keeps it in memory per process and session, for the agent panel only. An interrupt or an error fires no Stop hook, and a blocked Stop hook lets the turn go on, so the bridge also reads the kind and time of the last step in the session's transcript (never text). A transcript that hasn't grown for 30 minutes (12 hours while a Claude Code tool call waits) also clears it.
   2. **The MCP server** (also a direct child of `claude`) reads `CLAUDE_CODE_MESSAGING_SOCKET` and `CLAUDE_CODE_MESSAGING_TOKEN` from its own environment. It then calls `register_session { claude_pid, inbox: {socket, token}, tag_nonce, place? }`. The bridge:
      - verifies the connecting process is a child of `claude_pid` (macOS `proc_pidinfo`; best effort, §2.3)
      - binds the connection to the participant for that Claude process (creating it if new)

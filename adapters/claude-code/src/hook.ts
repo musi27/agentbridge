@@ -25,6 +25,8 @@ export interface SessionEventParams {
   session_id: string;
   source?: 'startup' | 'resume' | 'clear' | 'compact' | 'fork';
   permission_mode?: PermissionMode;
+  /** A turn started (UserPromptSubmit) or ended (Stop). Never the prompt or the answer. */
+  phase?: 'working' | 'idle';
   transcript_path?: string;
   cwd?: string;
   /** Where a Codex session runs (place.ts). */
@@ -54,6 +56,8 @@ export function buildSessionEvent(input: HookInput, claudePid: number, host: 'cl
   if (typeof input.permission_mode === 'string') {
     p.permission_mode = (HOOK_PERMISSION_MODES as readonly string[]).includes(input.permission_mode) ? input.permission_mode as PermissionMode : 'unknown';
   }
+  if (name === 'UserPromptSubmit') p.phase = 'working';
+  else if (name === 'Stop') p.phase = 'idle';
   if (typeof input.transcript_path === 'string' && input.transcript_path) p.transcript_path = input.transcript_path;
   if (typeof input.cwd === 'string' && input.cwd) p.cwd = input.cwd;
   return p;

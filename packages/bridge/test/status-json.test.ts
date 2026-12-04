@@ -33,7 +33,7 @@ test('status json: schema shape and stable ordering from a status snapshot', () 
   // agents: by project label, Grok bots (no project) last; a closed agent appears only because a listed conversation names it
   assert.deepEqual(j.agents.map((a) => a.address), ['claude:agentbridge', 'claude:agentbridge-2', 'claude:landing', 'claude:old-docs', 'codex:trading-bot', 'claude:video-notes', 'grok:researcher']);
   const by = Object.fromEntries(j.agents.map((a) => [a.address, a]));
-  assert.deepEqual(by['claude:agentbridge'], { address: 'claude:agentbridge', app: 'claude', name: 'agentbridge', short_id: 'a1b2c3', title: 'status --watch', mode: 'default', state: 'live', activity: 'live', folder: 'agentbridge', project: { key: projectKey('/home/dev/src/agentbridge'), label: 'agentbridge' } });
+  assert.deepEqual(by['claude:agentbridge'], { address: 'claude:agentbridge', app: 'claude', name: 'agentbridge', short_id: 'a1b2c3', title: 'status --watch', mode: 'default', state: 'live', activity: 'live', activity_since: null, folder: 'agentbridge', project: { key: projectKey('/home/dev/src/agentbridge'), label: 'agentbridge' } });
   assert.equal(by['claude:agentbridge-2']!.project!.key, by['claude:agentbridge']!.project!.key);
   assert.equal(by['claude:landing']!.mode, null); assert.equal(by['claude:landing']!.activity, 'waiting_first_prompt');
   assert.equal(by['claude:old-docs']!.activity, 'closed');
@@ -162,7 +162,9 @@ test('status --json over ipc: projects by git root, approval provenance, and nev
     const a = await FakePlugin.connect(h, 100, { cwd: join(repo, 'web') });
     const b = await FakePlugin.connect(h, 200, { cwd: wt });
     const c = await FakePlugin.connect(h, 300, { cwd: plain });
-    await hookEvent(h, { event: 'state', claude_pid: 100, session_id: sid('sa'), permission_mode: 'default', transcript_path: join(work, 'sa.jsonl') });
+    // a running turn: the bridge looks at the transcript's end, which holds the prompt
+    writeFileSync(join(work, 'sa.jsonl'), `${JSON.stringify({ type: 'user', timestamp: new Date().toISOString(), message: { role: 'user', content: 'CANARY-PROMPT what the user typed' } })}\n`);
+    await hookEvent(h, { event: 'state', claude_pid: 100, session_id: sid('sa'), permission_mode: 'default', phase: 'working', prompt: 'CANARY-PROMPT what the user typed', transcript_path: join(work, 'sa.jsonl') });
     await hookEvent(h, { event: 'state', claude_pid: 200, session_id: sid('sb'), permission_mode: 'default' });
     const r = await a.tool('bridge_start_conversation', { peer: 'claude:shop-feat', topic: 'checkout copy', first_message: BODY, turn_limit: 6 });
     assert.equal(r.status, 'pending_approval');
@@ -319,4 +321,34 @@ test('a Codex session\'s place comes from its SessionStart hook and survives a b
     assert.equal(h2.svc.store.participant(id)!.place, 'iterm');
     b.close();
   } finally { await (h2 ?? h).stop().catch(() => {}); cleanup(h); }
+});
+
+test('status json: working and idle, with since when; a conversation or approval comes first', () => {
+  const s = fixtureStatus(); const since = new Date(NOW - 240_000).toISOString();
+  for (const p of s.participants) p.turn = { state: 'working', since };
+  const by = Object.fromEntries(snap(s).agents.map((a) => [a.address, [a.activity, a.activity_since]]));
+  assert.deepEqual(by['claude:agentbridge'], ['working', since]);
+  assert.deepEqual(by['claude:video-notes'], ['in_conversation', null]);
+  assert.deepEqual(by['codex:trading-bot'], ['approval', null]);
+  assert.deepEqual(by['claude:landing'], ['waiting_first_prompt', null]);
+  assert.deepEqual(by['claude:old-docs'], ['closed', null]);
+});
+
+test('a prompt makes an agent working, Stop makes it idle; the same session in another terminal is not touched', async () => {
+  const h = await ipcHarness();
+  try {
+    const a = await FakePlugin.connect(h, 100, { cwd: '/w/web', register: false });
+    await hookEvent(h, { event: 'start', claude_pid: 100, session_id: sid('s1'), source: 'startup' });
+    await a.register('/w/web');
+    const cli = await IpcClient.open(h.svc.paths.socket, 'cli');
+    const activity = async (): Promise<string> => buildStatusJson(await cli.request('cli.status', { watch: true }), { cliVersion: 't', nowMs: Date.now() }).agents.find((x) => x.address === a.reg.address)!.activity;
+    const state = (pid: number, phase?: string): Promise<unknown> => hookEvent(h, { event: 'state', claude_pid: pid, session_id: sid('s1'), permission_mode: 'default', ...(phase ? { phase } : {}) });
+    await state(100, 'working'); assert.equal(await activity(), 'working');
+    await state(100); assert.equal(await activity(), 'working'); // a tool call changes nothing
+    await hookEvent(h, { event: 'start', claude_pid: 100, session_id: sid('s1'), source: 'compact' }); assert.equal(await activity(), 'working');
+    await state(100, 'idle'); assert.equal(await activity(), 'idle');
+    // resumed in a second terminal whose process has no participant yet: the event falls back to the session's owner
+    await state(200, 'working'); assert.equal(await activity(), 'idle');
+    cli.close(); a.close();
+  } finally { await h.stop().catch(() => {}); cleanup(h); }
 });

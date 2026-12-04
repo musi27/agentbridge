@@ -62,7 +62,9 @@ export interface StatusAgent {
   /** Permission mode of a Claude Code / Codex session; null for bots and before the session's first prompt. */
   mode: string | null;
   state: string;
-  activity: 'waiting_first_prompt' | 'approval' | 'in_conversation' | 'unreachable' | 'live' | 'closed';
+  activity: 'waiting_first_prompt' | 'approval' | 'in_conversation' | 'unreachable' | 'working' | 'idle' | 'live' | 'closed';
+  /** Since when it is `working` or `idle`; null for other activities. */
+  activity_since: string | null;
   folder: string | null;
   project: Project | null;
 }
@@ -181,11 +183,11 @@ export function buildStatusJson(s: WatchStatus, o: { cliVersion: string; nowMs: 
     paused: pausedIds.has(plainText(c.id)),
   })).sort((x, y) => cmp(y.last_activity_at, x.last_activity_at) || cmp(x.id, y.id));
 
-  const agentOf = (address: string, base: { kind: string; title: string; state: string; activity: StatusAgent['activity']; shortId: string; folder: string }): StatusAgent => {
+  const agentOf = (address: string, base: { kind: string; title: string; state: string; activity: StatusAgent['activity']; activitySince: string | null; shortId: string; folder: string }): StatusAgent => {
     const r = raw.get(address);
     const mode = r && HOSTS.has(base.kind) && r.permission_mode !== 'unknown' ? plainText(r.permission_mode) : null;
     return {
-      address, app: base.kind, name: address.slice(base.kind.length + 1), short_id: base.shortId, title: noPaths(base.title) || null, mode, state: base.state, activity: base.activity,
+      address, app: base.kind, name: address.slice(base.kind.length + 1), short_id: base.shortId, title: noPaths(base.title) || null, mode, state: base.state, activity: base.activity, activity_since: base.activitySince,
       folder: noPaths(base.folder) || null, project: project(r?.project),
     };
   };
@@ -198,7 +200,7 @@ export function buildStatusJson(s: WatchStatus, o: { cliVersion: string; nowMs: 
     if (shown.has(address) || !r || (r.state !== 'closed' && r.state !== 'gone')) continue;
     shown.add(address); closed--;
     const kind = address.includes(':') ? address.slice(0, address.indexOf(':')) : address;
-    agents.push(agentOf(address, { kind, title: plainText(r.title), state: plainText(r.state), activity: 'closed', shortId: plainText(r.short_id), folder: plainText(r.folder) }));
+    agents.push(agentOf(address, { kind, title: plainText(r.title), state: plainText(r.state), activity: 'closed', activitySince: null, shortId: plainText(r.short_id), folder: plainText(r.folder) }));
   }
   // by project (label, then key; agents without a project, e.g. Grok bots, last), then address
   agents.sort((x, y) => (x.project === null) !== (y.project === null) ? (x.project === null ? 1 : -1)

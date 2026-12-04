@@ -1,11 +1,11 @@
 {
-  "sourcesSha256": "19562a348d83e52d24183223d5181d46964129974dceaa90733b1d5e0c5c4c7c",
+  "sourcesSha256": "f9123555134b99e920a1144987b8541f87d812321dce35b494810f529fcf66b4",
   "files": {
     "native/main.swift": "6a5d0ad3844f40cb3d51484e17277d2a9bb5ae12e9aa8ddbf78e0e3b197aa39c",
-    "native/PanelModel.swift": "a1a837053b3f5f6a0128734f34b754889c7454a24e5bdba123b37aad4b2acea8",
-    "native/GraphModel.swift": "94c5174ce5767798ad4b8eedc0271b49a7d0ce3659801c4f62dd530d9730d96a",
-    "native/PanelApp.swift": "604a531d58cb4d5e1fc7ae0a182b1f5b0ce22fce3d8feda63b78d063e9a9a0f6",
-    "native/GraphWindow.swift": "47763a10ef80e2019fe891cc1023b058915313eeed4707eb331f2e6dfd609832",
+    "native/PanelModel.swift": "4fcd2b4dae6ecff809db20d8323507a3c8382f82edd700500dee688507e5bacd",
+    "native/GraphModel.swift": "29bda339e426c7beb6c05010083859aab2156a1d84ff39f3e63c698464a45bfa",
+    "native/PanelApp.swift": "e1fb2e26645e4e95d9a5a673188cb03812306df0333dc41d120746da419112d4",
+    "native/GraphWindow.swift": "daa2b9e1a93d0a139df8a258ce7ba53843533c6a7b74658bdeb0b584b6b5ec89",
     "native/Info.plist": "ed5d98bcc3126495dd3be3f0fd90608bfb055ca46c32213055fa8bd722766711",
     "native/AppIcon.icns": "461117044e980f33a49cb81f1ee44b5a5c89d1802ba201829ceb6f0825535358",
     "native/build.sh": "410d5d8730d537b7edff1be02a2eb96b73407d86f17c9d0ccb16bfec36d0833e"
@@ -13,9 +13,9 @@
   "identifier": "live.musi.agentbridge",
   "teamId": "67B9AY2VHJ",
   "cdhashes": {
-    "arm64": "655f3ff677833923542d420e6cafb6151e31da65",
-    "x86_64": "42b5141d541067915969ba51f92b513b3de69467"
+    "arm64": "93df5a0181b662f32fe2852be28780ccc223a15d",
+    "x86_64": "c0424853a2d479211121d82df2cea768a0f24245"
   },
   "swiftc": "Apple Swift version 6.4.2 (swiftlang-6.4.2.1.9 clang-2100.4.1.1)",
-  "signedAt": "2026-12-04T08:49:01.252Z"
+  "signedAt": "2026-12-04T09:56:23.612Z"
 }

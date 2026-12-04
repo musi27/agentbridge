@@ -64,6 +64,7 @@ final class PanelStore: ObservableObject {
   private var child: Process?
   private var buffer = Data()
   private var lastLine = Date()
+  private var lastSnapshot: Data?
   private var lastGoodStart = Date.distantPast
   private var backoff: TimeInterval = 1
   private var watchdog: Timer?
@@ -147,9 +148,9 @@ final class PanelStore: ObservableObject {
     // a saved snapshot is shown as of its own time, so "7 min" stays "7 min"; the live stream uses the clock
     let saved = config.snapshotFile != nil
     switch decodeLine(line, clock: { gen in Clock(now: saved ? (Clock.parse(gen) ?? Date()) : Date(), timeZone: .current) }) {
-    case .heartbeat: break
+    case .heartbeat: if let s = lastSnapshot { apply(s) }   // nothing changed, but "working 4m" counts on
     case .model(let m):
-      model = m
+      model = m; lastSnapshot = line
       if m.status == "update_needed" { stopping = true; if let c = child, c.isRunning { c.terminate() } }
     case .bad(let why): FileHandle.standardError.write(Data("AgentBridge panel: ignored a line: \(why)\n".utf8))
     }
@@ -956,7 +957,7 @@ struct AgentRowView: View {
         switch row.state {
         case .needsYou: Diamond(color: .abNeed, size: 7)
         case .talking, .working: Circle().fill(stateColor(row.state)).frame(width: 7, height: 7)
-        case .idle: Circle().strokeBorder(Color.abWork, lineWidth: 1.5).frame(width: 7, height: 7)
+        case .idle: Circle().strokeBorder(Color.abIdle, lineWidth: 1.5).frame(width: 7, height: 7)
         case .closed: Circle().strokeBorder(Color.secondary, lineWidth: 1.5).frame(width: 7, height: 7)
         }
       }.frame(width: 8)

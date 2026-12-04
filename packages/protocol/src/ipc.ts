@@ -53,6 +53,7 @@ const zSessionEvent = z.object({
   session_id: z.string().regex(SESSION_ID_RE),
   source: z.enum(['startup', 'resume', 'clear', 'compact', 'fork']).optional(), // event=start
   permission_mode: zPermissionMode.optional(), // event=state (and any event that carries it)
+  phase: z.enum(['working', 'idle']).optional(), // event=state: a prompt was submitted, or the turn ended
   transcript_path: z.string().optional(),
   cwd: z.string().optional(),
   place: zPlace, // Codex, event=start: its MCP server doesn't get the terminal's variables

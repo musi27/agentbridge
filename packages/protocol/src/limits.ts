@@ -23,6 +23,8 @@ export const LIMITS = {
   grokSerializeAfterMs: 5 * 60 * 1000,
   unknownModePopupMs: 30 * 1000, // popup when a delivery waits this long on a session that hasn't reported its mode
   titleRefreshMs: 15 * 1000,
+  turnSilentMs: 30 * 60 * 1000, // a working agent whose transcript hasn't grown for this long shows as idle
+  turnToolMs: 12 * 60 * 60 * 1000, // the same while a tool call hasn't answered (a permission prompt, a subagent)
   codexContextWaitMs: 3000, // Codex SessionStart hook waits this long for the MCP server to register (§11a) // re-read a session's Claude Code title at most this often
   invitesPendingPerRemote: 3,
   invitesPendingPerTarget: 10,

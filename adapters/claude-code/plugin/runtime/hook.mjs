@@ -38,6 +38,10 @@ var LIMITS = {
   unknownModePopupMs: 30 * 1e3,
   // popup when a delivery waits this long on a session that hasn't reported its mode
   titleRefreshMs: 15 * 1e3,
+  turnSilentMs: 30 * 60 * 1e3,
+  // a working agent whose transcript hasn't grown for this long shows as idle
+  turnToolMs: 12 * 60 * 60 * 1e3,
+  // the same while a tool call hasn't answered (a permission prompt, a subagent)
   codexContextWaitMs: 3e3,
   // Codex SessionStart hook waits this long for the MCP server to register (§11a) // re-read a session's Claude Code title at most this often
   invitesPendingPerRemote: 3,
@@ -330,7 +334,7 @@ function startBridgeDetached(cli, env = process.env) {
 }
 
 // src/version.ts
-var PLUGIN_VERSION = "0.4.2";
+var PLUGIN_VERSION = "0.4.3";
 var PLUGIN_NAME = "agentbridge";
 var MCP_SERVER_NAME = "agentbridge";
 var TOOL_NAME_PREFIX = `mcp__plugin_${PLUGIN_NAME}_${MCP_SERVER_NAME}__`;
@@ -353,6 +357,8 @@ function buildSessionEvent(input, claudePid, host2 = "claude") {
   if (typeof input.permission_mode === "string") {
     p.permission_mode = HOOK_PERMISSION_MODES.includes(input.permission_mode) ? input.permission_mode : "unknown";
   }
+  if (name === "UserPromptSubmit") p.phase = "working";
+  else if (name === "Stop") p.phase = "idle";
   if (typeof input.transcript_path === "string" && input.transcript_path) p.transcript_path = input.transcript_path;
   if (typeof input.cwd === "string" && input.cwd) p.cwd = input.cwd;
   return p;

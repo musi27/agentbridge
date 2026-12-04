@@ -41,7 +41,7 @@ struct Snapshot: Decodable {
   struct Project: Decodable { let key: String; let label: String }
   struct Agent: Decodable {
     let address: String; let app: String?; let name: String?; let title: String?; let mode: String?
-    let state: String?; let activity: String?; let project: Project?
+    let state: String?; let activity: String?; let activity_since: String?; let project: Project?
   }
   struct Conversation: Decodable {
     struct Turns: Decodable { let used: Int?; let limit: Int? }
@@ -73,7 +73,7 @@ struct AgentRow: Encodable, Identifiable {
   let title: String?
   let project: String?
   let state: AgentState
-  /// Short tag drawn at the end of the row ("talking", "invited", "more turns?", "1st prompt", "unreachable", "closed", …); nil for plain idle.
+  /// Short tag drawn at the end of the row ("talking", "working 4m", "idle 12m", "invited", "more turns?", "1st prompt", "unreachable", "closed", …); nil for plain idle.
   let tag: String?
 }
 
@@ -457,12 +457,16 @@ struct Clock {
 
 /// `moreTurns`: agents whose only waiting approvals are "more turns" (extend) requests. The status JSON's
 /// `approval` activity covers invites and extends alike; the needs list says which.
-func agentState(_ a: Snapshot.Agent, held: Set<String>, moreTurns: Set<String> = []) -> (AgentState, String?) {
+func agentState(_ a: Snapshot.Agent, held: Set<String>, moreTurns: Set<String> = [], clock: Clock) -> (AgentState, String?) {
   let activity = a.activity ?? a.state ?? "live"
   switch activity {
   case "approval": return (.needsYou, moreTurns.contains(a.address) ? "more turns?" : "invited")
   case "in_conversation": return (.talking, "talking")
-  case "working": return (.working, "working")
+  case "working", "idle":
+    if held.contains(a.address) { return (.needsYou, "held") }
+    // "working 4m"; just "working" in the first minute
+    let time = clock.ago(a.activity_since).flatMap { $0 == "now" ? nil : " " + $0 } ?? ""
+    return (activity == "working" ? .working : .idle, activity + time)
   case "waiting_first_prompt": return (held.contains(a.address) ? .needsYou : .idle, "1st prompt")
   case "unreachable": return (held.contains(a.address) ? .needsYou : .idle, "unreachable")
   case "closed": return (.closed, "closed")
@@ -612,7 +616,7 @@ func buildModel(_ s: Snapshot, clock: Clock) -> PanelModel {
   var rows: [(Int, AgentRow)] = []
   for (i, a) in agents.enumerated() {
     let app = a.app ?? appOf(a.address)
-    let (st, tag) = agentState(a, held: held, moreTurns: moreTurns)
+    let (st, tag) = agentState(a, held: held, moreTurns: moreTurns, clock: clock)
     let name = a.address.hasPrefix(app + ":") ? String(a.address.dropFirst(app.count + 1)) : (a.name ?? a.address)
     rows.append((i, AgentRow(address: a.address, app: app, badge: appBadge(app), name: name, title: a.title, project: a.project?.label, state: st, tag: tag)))
   }

@@ -139,6 +139,7 @@ export async function handleCli(ctx: CliContext, method: CliMethod, raw: unknown
       const popups = watch ? [] : store.unshownPopups(); if (!watch) store.markShown(popups.map((x) => x.id));
       const notice = (x: { ts: number; data: string }): object => ({ at: new Date(x.ts).toISOString(), ...(JSON.parse(x.data) as object) });
       const iso = (t: number | null): string | null => (t === null ? null : new Date(t).toISOString());
+      const turnRow = (t: ReturnType<typeof engine.turnOf>): object | null => (t ? { state: t.state, since: iso(t.since) } : null);
       const watchExtras = watch ? (() => {
         // live conversations, plus those that ended since local midnight (capped); never message bodies
         const midnight = new Date(engine.clock.now()); midnight.setHours(0, 0, 0, 0);
@@ -179,7 +180,7 @@ export async function handleCli(ctx: CliContext, method: CliMethod, raw: unknown
       return ok({
         bridge_version: BRIDGE_VERSION, pid: ctx.pid ?? process.pid, started_at: ctx.startedAt ? new Date(ctx.startedAt).toISOString() : null,
         policy: ps.ok ? { ok: true, version: ps.version, mode: ps.policy.approval.mode } : { ok: false, reason: ps.reason, detail: ps.detail },
-        participants: parts.map((x) => ({ address: `${x.agent}:${x.name}`, ...(x.title ? { title: x.title } : {}), short_id: shortId(x.id), state: x.state, permission_mode: x.permission_mode, ...(x.cwd ? { folder: basename(x.cwd) } : {}), ...(watch ? { project: projectOf(x.project_root ?? null), place: x.place ?? null, resumable: canReopen(x) } : {}) })),
+        participants: parts.map((x) => ({ address: `${x.agent}:${x.name}`, ...(x.title ? { title: x.title } : {}), short_id: shortId(x.id), state: x.state, permission_mode: x.permission_mode, ...(x.cwd ? { folder: basename(x.cwd) } : {}), ...(watch ? { project: projectOf(x.project_root ?? null), place: x.place ?? null, resumable: canReopen(x), turn: turnRow(engine.turnOf(x)) } : {}) })),
         auto_mode_sessions: parts.filter((x) => x.permission_mode === 'auto' && x.state !== 'closed').map((x) => `${x.agent}:${x.name}`),
         conversations: { pending: convs.filter((c) => c.state === 'pending').length, active: convs.filter((c) => c.state === 'active').length, ended: convs.filter((c) => c.state === 'ended').length },
         queued_deliveries: store.pendingDeliveries().length,

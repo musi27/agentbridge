@@ -20,6 +20,7 @@ import { ClaudeLinkAdapter } from '../delivery/claude-adapter.ts';
 import { ApprovalStore, type Approval, type StartContext } from './approvals.ts';
 import * as N from './notices.ts';
 import { readSessionTitle, sessionBaseName } from './session-label.ts';
+import { TurnStates, type TurnPhase, type TurnState } from './turn-state.ts';
 import { projectRoot } from './project.ts';
 import {
   canConfirm, canSend, checkExtend, checkInviteLimits, nextTurn, recipientMode, requesterMode, resolveAddress, resolveTurnLimit,
@@ -126,6 +127,7 @@ export class Engine {
   private readonly links = new Map<string, LinkEntry>();
   private readonly secrets = new Map<string, { participant_id: string; claude_pid: number; nonce: string; epoch: number }>();
   private readonly pidInfo = new Map<number, PidInfo>();
+  private readonly turns = new TurnStates();
   private readonly pidWaiters = new Map<number, Array<() => void>>();
   private readonly linkWaiters = new Map<number, Array<() => void>>();
   private readonly localEpochs = new Map<string, number>();
@@ -230,6 +232,7 @@ export class Engine {
       }
     }
     this.checkGone();
+    this.turns.prune(new Set([...this.links.values()].map((l) => l.claude_pid)), now - 10 * 60_000);
     this.store.purgeIdem(now - LIMITS.idempotencyTtlMs);
     for (const [k, v] of this.dedup) if (now - v.at > LIMITS.grokDedupWindowMs) this.dedup.delete(k);
     for (const [k, v] of this.confirmed) if (now - v.at > LIMITS.approvalTimeoutMs) this.confirmed.delete(k);
@@ -317,8 +320,11 @@ export class Engine {
   }
 
   /** Hook → bridge (§10). The IPC layer has already checked the peer is a child of claude_pid (best effort). */
-  sessionEvent(e: { event: 'start' | 'end' | 'state'; claude_pid: number; session_id: string; source?: string | undefined; permission_mode?: PermissionMode | undefined; transcript_path?: string | undefined; cwd?: string | undefined; place?: string | undefined }): void {
+  sessionEvent(e: { event: 'start' | 'end' | 'state'; claude_pid: number; session_id: string; source?: string | undefined; permission_mode?: PermissionMode | undefined; phase?: TurnPhase | undefined; transcript_path?: string | undefined; cwd?: string | undefined; place?: string | undefined }): void {
     const now = this.clock.now();
+    if (e.event === 'end') this.turns.delete(e.claude_pid, e.session_id);
+    // compacting can happen inside a turn; every other start means no turn runs yet
+    else if (e.phase || (e.event === 'start' && e.source !== 'compact')) this.turns.set(e.claude_pid, e.session_id, e.phase ?? 'idle', now, e.transcript_path ?? null);
     if (e.event === 'start') {
       const source = e.source ?? 'startup';
       // Codex reports the mode at SessionStart, often before its MCP server registers: keep it for registration
@@ -353,6 +359,12 @@ export class Engine {
     if (e.permission_mode) this.setPermissionMode(p.id, e.permission_mode);
     if (e.transcript_path && e.transcript_path !== p.transcript_path) this.store.updateParticipant(p.id, { transcript_path: e.transcript_path });
     const tp = e.transcript_path ?? p.transcript_path; if (tp) this.refreshTitle(p.id, tp);
+  }
+
+  /** Working or idle, for the agent panel; null when unknown (a bot, not connected, or no hook event since the bridge started). */
+  turnOf(p: ParticipantRow): TurnState | null {
+    const l = this.links.get(p.id);
+    return l ? this.turns.get(l.claude_pid, p.session_id, this.clock.now()) : null;
   }
 
   private linkSession(p: ParticipantRow, pid: number, sessionId: string, source: string, transcript: string | null, cwd: string | null): void {

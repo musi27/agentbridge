@@ -10,7 +10,9 @@ export interface WatchStatus {
   policy: { ok: boolean; mode?: string; version?: number; reason?: string };
   participants: Array<{ address: string; title?: string; short_id: string; state: string; permission_mode: string; folder?: string; project?: { key: string; label: string } | null;
     // 0.4.2+: where the session runs, and whether `agentbridge open` can print its resume command
-    place?: string | null; resumable?: boolean }>;
+    place?: string | null; resumable?: boolean;
+    // 0.4.3+: whether a turn runs, and since when
+    turn?: { state: 'working' | 'idle'; since: string } | null }>;
   auto_mode_sessions: string[];
   conversations: Record<string, number>;
   queued_deliveries: number;
@@ -37,7 +39,7 @@ export interface WatchStatus {
 }
 
 export type RelayState = 'connected' | 'idle' | 'not_configured' | 'unknown';
-export type AgentActivity = 'waiting_first_prompt' | 'approval' | 'in_conversation' | 'unreachable' | 'live';
+export type AgentActivity = 'waiting_first_prompt' | 'approval' | 'in_conversation' | 'unreachable' | 'working' | 'idle' | 'live';
 
 export interface PanelHealth {
   bridgeVersion: string; pid: number; cliVersion: string;
@@ -54,7 +56,7 @@ export interface WaitingDelivery { type: 'delivery'; participant: string; hold: 
 export interface WaitingGroupPaused { type: 'group_paused'; id: string; initiator: string; members: string[]; pausedAfter: number; held: number; pausedAt: string | null; text: string }
 export type WaitingRow = WaitingApproval | WaitingDelivery | WaitingGroupPaused;
 export interface ConversationView { id: string; a: string; b: string; topic: string; state: string; turnsUsed: number; turnLimit: number; queued: boolean; updatedAt: string; agoS: number }
-export interface AgentView { address: string; kind: string; title: string; mode: string; state: string; activity: AgentActivity; shortId: string; folder: string }
+export interface AgentView { address: string; kind: string; title: string; mode: string; state: string; activity: AgentActivity; /** Since when it is working or idle; null for other activities. */ activitySince: string | null; shortId: string; folder: string }
 export interface NoticeView { at: string; agoS: number; title: string; body: string }
 export interface PanelView {
   at: string;
@@ -143,9 +145,10 @@ export function buildPanel(s: WatchStatus, o: { cliVersion: string; nowMs?: numb
     const address = plainText(p.address);
     const kind = address.includes(':') ? address.slice(0, address.indexOf(':')) : address;
     const firstPrompt = HOSTS.has(kind) && p.state === 'live' && p.permission_mode === 'unknown';
-    const activity: AgentActivity = p.state === 'unreachable' ? 'unreachable' : firstPrompt ? 'waiting_first_prompt' : approvalFor.has(address) ? 'approval' : inConv.has(address) ? 'in_conversation' : 'live';
+    const activity: AgentActivity = p.state === 'unreachable' ? 'unreachable' : firstPrompt ? 'waiting_first_prompt' : approvalFor.has(address) ? 'approval' : inConv.has(address) ? 'in_conversation' : p.turn?.state ?? 'live';
+    const activitySince = activity === 'working' || activity === 'idle' ? p.turn!.since : null;
     const mode = !HOSTS.has(kind) ? 'bot' : p.permission_mode === 'unknown' ? '-' : plainText(p.permission_mode);
-    agents.push({ address, kind, title: plainText(p.title), mode, state: plainText(p.state), activity, shortId: plainText(p.short_id), folder: plainText(p.folder) });
+    agents.push({ address, kind, title: plainText(p.title), mode, state: plainText(p.state), activity, activitySince, shortId: plainText(p.short_id), folder: plainText(p.folder) });
   }
   agents.sort((x, y) => x.address.localeCompare(y.address));
 
@@ -166,7 +169,7 @@ export function duration(s: number): string {
 const ago = (s: number): string => (s < 5 ? 'just now' : `${duration(s)} ago`);
 
 const ACTIVITY_TEXT: Record<AgentActivity, string> = {
-  waiting_first_prompt: 'waiting for first prompt', approval: 'approval waiting', in_conversation: 'in conversation', unreachable: 'unreachable', live: 'live',
+  waiting_first_prompt: 'waiting for first prompt', approval: 'approval waiting', in_conversation: 'in conversation', unreachable: 'unreachable', working: 'working', idle: 'idle', live: 'live',
 };
 
 export interface RenderOptions {
@@ -234,7 +237,7 @@ export function renderPanel(v: PanelView, o: RenderOptions = {}): string[] {
   const agentTitle: Line = [head2, `${bold(green('AGENTS'))}${dim(head2.slice(6))}`];
   const agentEmpty: Line[] = v.agents.length ? [] : [[' no live agents', dim(' no live agents')]];
   const agentRows: Line[] = v.agents.map((a) => {
-    const dot = a.activity === 'live' || a.activity === 'in_conversation' ? green(' ●') : yellow(' ●');
+    const dot = a.activity === 'idle' ? dim(' ●') : ['live', 'working', 'in_conversation'].includes(a.activity) ? green(' ●') : yellow(' ●');
     const t = ` ● ${a.address.padEnd(addrW)} ${a.mode.padEnd(15)} ${ACTIVITY_TEXT[a.activity]}${a.title ? `  ${quote(a.title)}` : ''}`;
     return [t, `${dot}${t.slice(2)}`];
   });
