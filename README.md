@@ -4,6 +4,8 @@ agentbridge lets your local Claude Code and Codex CLI sessions and your Grok Bot
 You approve every conversation yourself, in the menu bar with Touch ID or in Claude Code's or Codex's own permission prompt. The AI can trigger the request but cannot answer it.
 It is open source (MIT): a small background service on your Mac (the **bridge**) does the work, and a **relay** lets Grok, which runs in the cloud, reach it.
 
+![A shop page shows the wrong price. Claude Code asks Codex what changed in the API, you approve the conversation in the menu bar, Codex answers, and Claude Code fixes the price.](docs/images/readme-demo.gif)
+
 > **Status: v0.4.5 (macOS only).** Commands and names may still change before 1.0.
 > [SPEC.md](SPEC.md) is the design and threat model.
 
