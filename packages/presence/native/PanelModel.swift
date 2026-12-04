@@ -34,6 +34,9 @@ struct Snapshot: Decodable {
     let initiator: String?; let members: [String]?; let paused_after: Int?; let held: Int?; let paused_at: String?
     /// What the menu bar may do for this row ("resume", "end", "approve", "decline"). Approvals: nil from a bridge before 0.4.1.
     let actions: [String]?
+    /// Where this row's session is (bridge 0.4.2+): see `sessionOpen`.
+    struct Open: Decodable { let app: String?; let id: String? }
+    let open: Open?
   }
   struct Project: Decodable { let key: String; let label: String }
   struct Agent: Decodable {
@@ -110,12 +113,51 @@ struct NeedRow: Encodable, Identifiable {
   var actions: [NeedAction] = []
   /// An approval the panel can answer: one line, opened to these details and the buttons.
   var request: NeedRequest? = nil
+  /// "Open session": brings the session to the front, nothing else. Nil: unknown where it is.
+  var open: SessionOpen? = nil
   /// The agent to act in (full address), and the conversation it is about, when there is one.
   var agent = ""
   var conversation: String? = nil
   /// The desktop notification for this row: a request the user can approve, or a paused group.
   var notification: NeedNotification? = nil
-  enum CodingKeys: String, CodingKey { case id, kind, verb, target, app, meta, context, detail, copyLabel = "copy_label", copy, expiresAt = "expires_at", actions, notification, request }
+  enum CodingKeys: String, CodingKey { case id, kind, verb, target, app, meta, context, detail, copyLabel = "copy_label", copy, expiresAt = "expires_at", actions, notification, request, open }
+}
+
+/// What the button does: open `url` with the app `bundle`, or only bring that app forward (no `url`), or copy what the
+/// read-only `agentbridge <args>` prints.
+struct SessionOpen: Encodable, Equatable {
+  let label: String
+  let help: String
+  var bundle: String? = nil
+  var url: String? = nil
+  var args: [String]? = nil
+}
+
+private let placeApps: [String: (name: String, bundle: String)] = [
+  "claude_app": ("Claude", "com.anthropic.claudefordesktop"), "iterm": ("iTerm", "com.googlecode.iterm2"),
+  "terminal": ("Terminal", "com.apple.Terminal"), "ghostty": ("Ghostty", "com.mitchellh.ghostty"), "warp": ("Warp", "dev.warp.Warp-Stable"),
+  "vscode": ("VS Code", "com.microsoft.VSCode"), "cursor": ("Cursor", "com.todesktop.230313mzl4w4u92"),
+]
+
+/// The snapshot only names an app and an id. Apps and URLs come from the tables here, and an id must match its exact form,
+/// so a snapshot can't make the panel open anything else. No agent-written text is used in what it opens.
+func sessionOpen(_ o: Snapshot.Need.Open?, agent: String) -> SessionOpen? {
+  guard let o, let app = o.app else { return nil }
+  let name = bareName(agent)
+  func id(_ form: String) -> String? { o.id.flatMap { $0.range(of: "\\A\(form)\\z", options: .regularExpression) == nil ? nil : $0 } }
+  if app == "resume" {
+    return id("(claude|codex):[a-z0-9]{1,20}").map { SessionOpen(label: "Copy command", help: "\(name) is closed. Copy the command that reopens it.", args: ["open", $0]) }
+  }
+  guard let a = placeApps[app] else { return nil }
+  let url: String?
+  switch app {
+  case "claude_app": url = id("local_[A-Za-z0-9-]{1,64}").map { "claude://code/continue?session=\($0)" }
+  case "iterm": url = id("w[0-9]+t[0-9]+p[0-9]+:[A-Za-z0-9-]{1,64}").map { "iterm2:reveal?sessionid=\($0)" }
+  default: url = nil
+  }
+  return url == nil
+    ? SessionOpen(label: "Open \(a.name)", help: "Open \(a.name), then look for \(name): agentbridge can't open the exact tab.", bundle: a.bundle)
+    : SessionOpen(label: "Open session", help: "Open \(name) in \(a.name).", bundle: a.bundle, url: url)
 }
 
 /// What the user sees before answering an approval. No message text.
@@ -269,7 +311,7 @@ struct ActionFailure: Identifiable, Equatable {
   let title: String         // "Not approved: Invitation for harbor"
   let reason: String
   init(_ a: NeedAction, _ reason: String) {
-    let verb = ["approve": "Not approved", "decline": "Not declined", "resume": "Not continued", "end": "Not ended"][a.verb] ?? "Failed"
+    let verb = ["approve": "Not approved", "decline": "Not declined", "resume": "Not continued", "end": "Not ended", "open": "Not opened"][a.verb] ?? "Failed"
     id = a.id; title = a.about.isEmpty ? verb : "\(verb): \(a.about)"; self.reason = reason
   }
 }
@@ -538,7 +580,7 @@ func buildModel(_ s: Snapshot, clock: Clock) -> PanelModel {
         meta: clock.expiry(n.expires_at) ?? (n.kind == "accept" ? "waiting for the session" : ""), context: context, detail: detail,
         copyLabel: cli ? "Copy command agentbridge approve \(id)" : "Copy address \(target)",
         copy: cli ? "agentbridge approve \(id)" : target, expiresAt: n.expires_at,
-        actions: actions, request: request, agent: target, conversation: n.conversation_id,
+        actions: actions, request: request, open: sessionOpen(n.open, agent: target), agent: target, conversation: n.conversation_id,
         notification: actions.contains { $0.verb == "approve" } ? requestNotification(n, snapshot: s) : nil))
     } else if n.type == "group_paused", let cid = n.conversation_id {
       let initiator = n.initiator ?? "?"
@@ -561,7 +603,7 @@ func buildModel(_ s: Snapshot, clock: Clock) -> PanelModel {
       needRows.append(NeedRow(
         id: "held-\(agent)-\(n.hold ?? "")", kind: "held", verb: "Type in", target: displayName(agent), app: appOf(agent), meta: "\(c) held",
         context: "\(c) message\(c == 1 ? "" : "s") " + (holdReasons[n.hold ?? ""] ?? "waiting"),
-        detail: n.text ?? n.hold ?? "", copyLabel: "Copy address \(agent)", copy: agent, expiresAt: nil, agent: agent))
+        detail: n.text ?? n.hold ?? "", copyLabel: "Copy address \(agent)", copy: agent, expiresAt: nil, open: sessionOpen(n.open, agent: agent), agent: agent))
     }
   }
 

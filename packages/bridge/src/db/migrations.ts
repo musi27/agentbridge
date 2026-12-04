@@ -232,6 +232,13 @@ INSERT INTO conversation_members (conversation_id, participant_id, role, state, 
 ALTER TABLE conversations ADD COLUMN resumed_seq INTEGER;
 `,
   },
+  {
+    version: 7,
+    name: 'participants.place: where a session runs, for "Open session" in AgentBridge.app',
+    sql: `
+ALTER TABLE participants ADD COLUMN place TEXT;
+`,
+  },
 ];
 
 export const SCHEMA_VERSION = MIGRATIONS.at(-1)!.version;

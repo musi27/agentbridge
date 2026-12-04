@@ -8,7 +8,7 @@ import { mkdtempSync } from 'node:fs';
 import { IpcClient, IpcCallError } from '../src/ipc/client.ts';
 import { AlreadyRunningError, acquireLock } from '../src/service.ts';
 import { LsofPeerResolver, isDescendant } from '../src/ipc/peer.ts';
-import { ipcHarness, cleanup, FakePlugin, hookEvent, inviteFacts, sleep, until } from './ipc-helpers.ts';
+import { ipcHarness, cleanup, FakePlugin, hookEvent, inviteFacts, sleep, until, sid } from './ipc-helpers.ts';
 
 const code = async (p: Promise<unknown>): Promise<string> => { try { await p; return 'ok'; } catch (e) { return e instanceof IpcCallError ? e.code : (e as Error).message; } };
 
@@ -59,7 +59,7 @@ test('§19.3 #5: unauthenticated connections cannot register as another client t
     h.peer.queue.push(4242); h.peer.child(4242, 1);
     const impostor = await IpcClient.open(h.svc.paths.socket, 'plugin');
     assert.equal(await code(impostor.request('register_session', { claude_pid: 777, tag_nonce: 'abcdef01', inbox: { socket: 's', token: 't' }, plugin_version: '1' })), 'unauthenticated');
-    assert.equal(await code(impostor.request('session_event', { event: 'start', claude_pid: 777, session_id: 's1', source: 'startup' })), 'unauthenticated');
+    assert.equal(await code(impostor.request('session_event', { event: 'start', claude_pid: 777, session_id: sid('s1'), source: 'startup' })), 'unauthenticated');
     // a peer with another uid is refused at hello
     h.peer.queue.push(4343); h.peer.child(4343, 777, process.getuid!() + 1);
     const other = await IpcClient.connect(h.svc.paths.socket);
@@ -72,35 +72,35 @@ test('§10: registration via claude_pid; /clear links the new session id; resume
   const h = await ipcHarness();
   try {
     h.peer.queue.push(501); h.peer.child(501, 100);
-    await hookEvent(h, { event: 'start', claude_pid: 100, session_id: 'sess-1', source: 'startup', cwd: '/w/api', transcript_path: '/nonexistent/t1.jsonl' });
+    await hookEvent(h, { event: 'start', claude_pid: 100, session_id: sid('sess-1'), source: 'startup', cwd: '/w/api', transcript_path: '/nonexistent/t1.jsonl' });
     h.peer.queue.push(502); h.peer.child(502, 100);
     const p = await FakePlugin.connect(h, 100);
     assert.equal(p.reg.address, 'claude:api'); assert.equal(p.reg.epoch, 1);
     const pid1 = p.reg.participant_id;
-    assert.equal(h.svc.store.participant(pid1)!.session_id, 'sess-1');
+    assert.equal(h.svc.store.participant(pid1)!.session_id, sid('sess-1'));
     // /clear: new session id, same Claude process → same participant, link history kept
-    await hookEvent(h, { event: 'end', claude_pid: 100, session_id: 'sess-1' });
-    await hookEvent(h, { event: 'start', claude_pid: 100, session_id: 'sess-2', source: 'clear' });
-    assert.equal(h.svc.store.session('sess-2')!.participant_id, pid1);
-    assert.equal(h.svc.store.session('sess-2')!.linked_from, 'sess-1');
+    await hookEvent(h, { event: 'end', claude_pid: 100, session_id: sid('sess-1') });
+    await hookEvent(h, { event: 'start', claude_pid: 100, session_id: sid('sess-2'), source: 'clear' });
+    assert.equal(h.svc.store.session(sid('sess-2'))!.participant_id, pid1);
+    assert.equal(h.svc.store.session(sid('sess-2'))!.linked_from, sid('sess-1'));
     assert.equal(h.svc.store.participant(pid1)!.state, 'live');
     // compaction: same id, same participant
-    await hookEvent(h, { event: 'start', claude_pid: 100, session_id: 'sess-2', source: 'compact' });
-    assert.equal(h.svc.store.participant(pid1)!.session_id, 'sess-2');
+    await hookEvent(h, { event: 'start', claude_pid: 100, session_id: sid('sess-2'), source: 'compact' });
+    assert.equal(h.svc.store.participant(pid1)!.session_id, sid('sess-2'));
     // exit, then resume in a new Claude process → same participant (new epoch)
     p.close(); await until(() => h.svc.store.participant(pid1)!.state === 'closed', 'participant closed');
-    await hookEvent(h, { event: 'start', claude_pid: 200, session_id: 'sess-2', source: 'resume' });
+    await hookEvent(h, { event: 'start', claude_pid: 200, session_id: sid('sess-2'), source: 'resume' });
     const p2 = await FakePlugin.connect(h, 200);
     assert.equal(p2.reg.participant_id, pid1); assert.equal(p2.reg.epoch, 2);
     // fork → new participant
-    await hookEvent(h, { event: 'start', claude_pid: 300, session_id: 'sess-3', source: 'fork', cwd: '/w/api' });
+    await hookEvent(h, { event: 'start', claude_pid: 300, session_id: sid('sess-3'), source: 'fork', cwd: '/w/api' });
     const p3 = await FakePlugin.connect(h, 300);
     assert.notEqual(p3.reg.participant_id, pid1); assert.equal(p3.reg.address, 'claude:api-2');
     // MCP server registers before the resume hook: provisional participant is adopted
     p2.close(); await until(() => h.svc.store.participant(pid1)!.state === 'closed', 'participant closed');
     const p4 = await FakePlugin.connect(h, 400);
     assert.notEqual(p4.reg.participant_id, pid1);
-    await hookEvent(h, { event: 'start', claude_pid: 400, session_id: 'sess-2', source: 'resume' });
+    await hookEvent(h, { event: 'start', claude_pid: 400, session_id: sid('sess-2'), source: 'resume' });
     assert.equal(h.svc.store.participant(p4.reg.participant_id), undefined);
     assert.equal(h.svc.store.participant(pid1)!.state, 'live');
     assert.equal(h.svc.store.participant(pid1)!.claude_pid, 400);
@@ -134,14 +134,14 @@ test('ipc e2e: two Claude sessions converse through framed inbox posts; unknown 
   try {
     const a = await FakePlugin.connect(h, 100, { cwd: '/w/alice' });
     const b = await FakePlugin.connect(h, 200, { cwd: '/w/bob' });
-    await hookEvent(h, { event: 'state', claude_pid: 100, session_id: 'sa', permission_mode: 'default' });
+    await hookEvent(h, { event: 'state', claude_pid: 100, session_id: sid('sa'), permission_mode: 'default' });
     const r = await a.tool('bridge_start_conversation', { peer: 'claude:bob', topic: 'review', first_message: 'please review' });
     assert.equal(r.status, 'pending_approval');
     const c = await a.tool('bridge_confirm', r.approval);
     assert.equal(c.status, 'awaiting_local_approval');
     await sleep(50);
     assert.equal(b.posts.length, 0); // bob's mode is unknown (SessionStart carries none): invite held
-    await hookEvent(h, { event: 'state', claude_pid: 200, session_id: 'sb', permission_mode: 'acceptEdits' });
+    await hookEvent(h, { event: 'state', claude_pid: 200, session_id: sid('sb'), permission_mode: 'acceptEdits' });
     const invite = await b.waitPost(/code="invite"/);
     assert.ok(invite.startsWith(`<ab-notice-${b.nonce} code="invite"`));
     assert.match(invite, new RegExp(`<ab-untrusted-${b.nonce}>review</ab-untrusted-${b.nonce}>`));
@@ -163,7 +163,7 @@ test('ipc e2e: two Claude sessions converse through framed inbox posts; unknown 
     const q = await a.tool('bridge_send', { conversation_id: c.conversation_id, body: 'while away' });
     assert.equal(q.status, 'queued');
     const b2 = await FakePlugin.connect(h, 200, { cwd: '/w/bob' });
-    await hookEvent(h, { event: 'state', claude_pid: 200, session_id: 'sb', permission_mode: 'default' });
+    await hookEvent(h, { event: 'state', claude_pid: 200, session_id: sid('sb'), permission_mode: 'default' });
     await b2.waitPost(/while away/);
     a.close(); b2.close();
   } finally { await h.stop(); cleanup(h); }

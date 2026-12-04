@@ -254,6 +254,23 @@ AgentBridge.app can answer the same requests as a session's own prompt, in the m
   (`panel_approves`). A program that falsely claims this approves nothing: sessions only wait to show their own prompt
   until you ask them to.
 
+### Opening a session from the menu bar
+
+**Open session** on a "Needs you" row only brings a window to the front. It never types, approves or sends anything, and it
+uses no macOS Automation permission.
+
+- **What is recorded.** The plugin tells the bridge which app a session runs in, and for the Claude app and iTerm that
+  app's own id for the session. The ids come from the session's environment, and are useless for reading the session.
+  Programs inherit that environment, so nothing is recorded for a session that runs in the background.
+- **What can be opened.** The status snapshot carries a short app name and the id, never a URL or a command. The menu bar
+  picks the app and builds the link from its own table, after checking that the id has the exact form that app uses. Names,
+  topics and titles are never part of it.
+- **The copied command.** `agentbridge open`, and so **Copy command**, only prints a session id that is a UUID, and refuses
+  a folder name with control characters, so a session can't slip its own command into what you paste.
+- **Limits.** A program running as you could report a false place for its own session, so the button could open another of
+  your sessions. The Claude app also shows another session when the one asked for was archived or deleted. Check which
+  session you are in before you answer.
+
 ### Continuing a paused group from the menu bar
 
 A group that a Grok bot started pauses after `limits.group_pause_after` messages in a row, and no agent can continue

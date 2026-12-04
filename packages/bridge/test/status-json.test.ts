@@ -11,7 +11,7 @@ import { main } from '../src/cli/main.ts';
 import { projectKey, projectRoot } from '../src/core/project.ts';
 import { IpcClient } from '../src/ipc/client.ts';
 import { fixtureStatus, NOW } from './fixtures/panel-status.ts';
-import { ipcHarness, cleanup, FakePlugin, hookEvent, inviteFacts, until } from './ipc-helpers.ts';
+import { ipcHarness, cleanup, FakePlugin, hookEvent, inviteFacts, until, sid } from './ipc-helpers.ts';
 
 const snap = (s = fixtureStatus()): StatusSnapshot => buildStatusJson(s, { cliVersion: '0.2.3', nowMs: NOW });
 
@@ -27,9 +27,9 @@ test('status json: schema shape and stable ordering from a status snapshot', () 
   assert.deepEqual(j.warnings, [{ code: 'auto_mode', agents: ['claude:video-notes'], text: 'Claude Code may not ask before shell commands in these sessions' }]);
   // needs_you: approvals (soonest expiry first), then held messages; deliveries in flight are not listed
   assert.deepEqual(j.needs_you.map((n) => (n.type === 'approval' ? n.approval_id : n.type === 'held_messages' ? n.agent : n.conversation_id)), ['01JAPPROVAL2', '01JAPPROVAL', 'claude:landing']);
-  assert.deepEqual(j.needs_you[1], { type: 'approval', approval_id: '01JAPPROVAL', kind: 'accept', from: 'grok:researcher', to: 'codex:trading-bot', topic: 'funding-rate summary', turn_limit: 10, expires_at: new Date(NOW + 540_000).toISOString(), conversation_id: '01JCONVPENDING', answer_in: 'codex:trading-bot', answer_with: 'prompt', actions: ['approve', 'decline'] });
+  assert.deepEqual(j.needs_you[1], { type: 'approval', approval_id: '01JAPPROVAL', kind: 'accept', from: 'grok:researcher', to: 'codex:trading-bot', topic: 'funding-rate summary', turn_limit: 10, expires_at: new Date(NOW + 540_000).toISOString(), conversation_id: '01JCONVPENDING', answer_in: 'codex:trading-bot', answer_with: 'prompt', actions: ['approve', 'decline'], open: null });
   assert.equal(j.needs_you[0]!.type === 'approval' && j.needs_you[0]!.answer_with, 'cli'); // dontAsk session: agentbridge approve
-  assert.deepEqual(j.needs_you[2], { type: 'held_messages', agent: 'claude:landing', hold: 'unknown_mode', count: 2, text: '2 messages held until someone types in it (waiting for first prompt)' });
+  assert.deepEqual(j.needs_you[2], { type: 'held_messages', agent: 'claude:landing', hold: 'unknown_mode', count: 2, text: '2 messages held until someone types in it (waiting for first prompt)', open: null });
   // agents: by project label, Grok bots (no project) last; a closed agent appears only because a listed conversation names it
   assert.deepEqual(j.agents.map((a) => a.address), ['claude:agentbridge', 'claude:agentbridge-2', 'claude:landing', 'claude:old-docs', 'codex:trading-bot', 'claude:video-notes', 'grok:researcher']);
   const by = Object.fromEntries(j.agents.map((a) => [a.address, a]));
@@ -162,8 +162,8 @@ test('status --json over ipc: projects by git root, approval provenance, and nev
     const a = await FakePlugin.connect(h, 100, { cwd: join(repo, 'web') });
     const b = await FakePlugin.connect(h, 200, { cwd: wt });
     const c = await FakePlugin.connect(h, 300, { cwd: plain });
-    await hookEvent(h, { event: 'state', claude_pid: 100, session_id: 'sa', permission_mode: 'default', transcript_path: join(work, 'sa.jsonl') });
-    await hookEvent(h, { event: 'state', claude_pid: 200, session_id: 'sb', permission_mode: 'default' });
+    await hookEvent(h, { event: 'state', claude_pid: 100, session_id: sid('sa'), permission_mode: 'default', transcript_path: join(work, 'sa.jsonl') });
+    await hookEvent(h, { event: 'state', claude_pid: 200, session_id: sid('sb'), permission_mode: 'default' });
     const r = await a.tool('bridge_start_conversation', { peer: 'claude:shop-feat', topic: 'checkout copy', first_message: BODY, turn_limit: 6 });
     assert.equal(r.status, 'pending_approval');
     await a.tool('bridge_confirm', r.approval);
@@ -272,4 +272,51 @@ test('status --watch --json as a process: exits cleanly on SIGPIPE (reader close
     const e2 = await p2.exit;
     assert.equal(e2.code, 0, e2.stderr); assert.equal(e2.stderr, '');
   } finally { await h.stop(); cleanup(h); }
+});
+
+test('status json: where a waiting row opens its session', async () => {
+  const h = await ipcHarness();
+  try {
+    const a = await FakePlugin.connect(h, process.pid, { register: false });
+    const register = async (place: string): Promise<void> => {
+      a.reg = await a.client.request('register_session', { claude_pid: process.pid, tag_nonce: a.nonce, inbox: { socket: '/tmp/x.sock', token: 't' }, plugin_version: '0.4.2', cwd: '/w/web', place });
+    };
+    await register('iterm:w0t1p0:AAAA-1111');
+    const id = a.reg.participant_id;
+    const row = h.svc.store.participant(id)!;
+    assert.equal(row.place, 'iterm:w0t1p0:AAAA-1111');
+    const s = fixtureStatus();
+    const p = s.participants.find((x) => x.address === 'claude:landing')!;
+    const held = (): unknown => { const n = snap(s).needs_you.find((x) => x.type === 'held_messages')!; return n.type === 'held_messages' ? n.open : undefined; };
+    p.place = row.place; p.resumable = true;
+    assert.deepEqual(held(), { app: 'iterm', id: 'w0t1p0:AAAA-1111' });
+    p.place = 'terminal'; assert.deepEqual(held(), { app: 'terminal', id: null });
+    // closed: the Claude app still shows it; a terminal session can only be resumed
+    p.state = 'closed'; assert.deepEqual(held(), { app: 'resume', id: `claude:${p.short_id}` });
+    p.place = 'claude_app:local_1'; assert.deepEqual(held(), { app: 'claude_app', id: 'local_1' });
+    p.place = null; p.resumable = false; assert.equal(held(), null);
+    // a place in another form doesn't fail the registration; it is just unknown
+    await register('x://run?me=1');
+    assert.equal(h.svc.store.participant(id)!.place, null);
+    a.close();
+  } finally { await h.stop().catch(() => {}); cleanup(h); }
+});
+
+test('a Codex session\'s place comes from its SessionStart hook and survives a bridge restart', async () => {
+  const h = await ipcHarness();
+  let h2: typeof h | undefined;
+  try {
+    const hook = await IpcClient.open(h.svc.paths.socket, 'hook');
+    await hook.request('session_event', { event: 'start', host: 'codex', claude_pid: process.pid, session_id: sid('t-1'), source: 'startup', cwd: '/w/web', place: 'iterm' });
+    hook.close();
+    const a = await FakePlugin.connect(h, process.pid, { host: 'codex', cwd: '/w/web' });
+    const id = a.reg.participant_id;
+    assert.equal(h.svc.store.participant(id)!.place, 'iterm');
+    a.close();
+    h2 = await h.restart();
+    const b = await FakePlugin.connect(h2, process.pid, { host: 'codex', cwd: '/w/web' });
+    assert.equal(b.reg.participant_id, id);
+    assert.equal(h2.svc.store.participant(id)!.place, 'iterm');
+    b.close();
+  } finally { await (h2 ?? h).stop().catch(() => {}); cleanup(h); }
 });

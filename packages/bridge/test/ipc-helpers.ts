@@ -1,4 +1,5 @@
 // IPC test harness: a real bridge service on a short /tmp root, a scriptable peer resolver, and simulated plugins.
+import { createHash } from 'node:crypto';
 import { mkdtempSync, rmSync } from 'node:fs';
 import type { Socket } from 'node:net';
 import { newNonce, type ToolResult } from '@agentbridge/protocol';
@@ -107,6 +108,9 @@ export class FakePlugin {
 
   close(): void { this.client.close(); }
 }
+
+/** A session id in its real form (a UUID) for a short test label. */
+export const sid = (label: string): string => createHash('sha256').update(label).digest('hex').replace(/^(.{8})(.{4})(.{4})(.{4})(.{12}).*$/, '$1-$2-$3-$4-$5');
 
 /** Send a hook session_event on a fresh connection, like the plugin's hook script does. */
 export async function hookEvent(h: IpcHarness, e: Record<string, unknown>): Promise<unknown> {

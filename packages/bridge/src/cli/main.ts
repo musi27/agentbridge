@@ -112,7 +112,7 @@ function human(cmd: string, r: unknown, print: Print): void {
   }
   if (cmd === 'logs') { for (const e of rows(r)) print(`${e['at']} ${String(e['level']).padEnd(7)} ${e['type']}${e['participant'] ? ` ${e['participant']}` : ''}${e['conversation_id'] ? ` ${e['conversation_id']}` : ''}`); return; }
   if (cmd === 'resume') { const o = r as { conversation_id: string; data?: { released?: number } }; const n = o.data?.released ?? 0; print(`group ${o.conversation_id} continued${n ? `: ${n} held message${n === 1 ? '' : 's'} released` : ''}`); return; }
-  if (cmd === 'open') { const o = r as { command: string; cwd: string | null }; print(o.cwd ? `cd ${JSON.stringify(o.cwd)} && ${o.command}` : o.command); return; }
+  if (cmd === 'open') { const o = r as { command: string; cwd: string | null }; print(o.cwd ? `cd '${o.cwd.replaceAll("'", `'\\''`)}' && ${o.command}` : o.command); return; }
   if (cmd === 'show') {
     const t = r as { initiator: string; invitee: string; topic: string; state: string; turns: string; messages: Array<{ seq: number; from: string; body: string }> };
     print(`${t.initiator} ↔ ${t.invitee} — ${t.state}, turns ${t.turns}\ntopic (untrusted): ${t.topic}\n`);

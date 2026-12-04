@@ -4,7 +4,8 @@
 import { z } from 'zod';
 import { existsSync, statSync } from 'node:fs';
 import { basename } from 'node:path';
-import { CLI_METHODS, shortId, type CliMethod, type IpcError } from '@agentbridge/protocol';
+import { CLI_METHODS, SESSION_ID_RE, shortId, type CliMethod, type IpcError } from '@agentbridge/protocol';
+import type { ParticipantRow } from '../db/store.ts';
 import { BRIDGE_VERSION, type Engine } from '../core/engine.ts';
 import { applySetting, describePolicy, isSelfHostedRelay, parseDuration } from '../policy/policy.ts';
 import { resolveAddress } from '../core/rules.ts';
@@ -35,6 +36,9 @@ export const WATCH_TURN_LOG = 50;
 type Out = { result?: unknown; error?: IpcError };
 const ok = (result: unknown): Out => ({ result });
 const bad = (code: IpcError['code'], message: string): Out => ({ error: { code, message } });
+
+/** You paste the reopen command into a shell, and the session's own processes reported its id and folder: check both (rows may predate the check). */
+const canReopen = (x: ParticipantRow): boolean => x.agent !== 'grok' && SESSION_ID_RE.test(x.session_id ?? '') && !/[\x00-\x1f\x7f]/.test(x.cwd ?? '');
 
 const zId = z.object({ conversation_id: z.string() });
 const SCHEMAS: Partial<Record<CliMethod, z.ZodType>> = {
@@ -175,7 +179,7 @@ export async function handleCli(ctx: CliContext, method: CliMethod, raw: unknown
       return ok({
         bridge_version: BRIDGE_VERSION, pid: ctx.pid ?? process.pid, started_at: ctx.startedAt ? new Date(ctx.startedAt).toISOString() : null,
         policy: ps.ok ? { ok: true, version: ps.version, mode: ps.policy.approval.mode } : { ok: false, reason: ps.reason, detail: ps.detail },
-        participants: parts.map((x) => ({ address: `${x.agent}:${x.name}`, ...(x.title ? { title: x.title } : {}), short_id: shortId(x.id), state: x.state, permission_mode: x.permission_mode, ...(x.cwd ? { folder: basename(x.cwd) } : {}), ...(watch ? { project: projectOf(x.project_root ?? null) } : {}) })),
+        participants: parts.map((x) => ({ address: `${x.agent}:${x.name}`, ...(x.title ? { title: x.title } : {}), short_id: shortId(x.id), state: x.state, permission_mode: x.permission_mode, ...(x.cwd ? { folder: basename(x.cwd) } : {}), ...(watch ? { project: projectOf(x.project_root ?? null), place: x.place ?? null, resumable: canReopen(x) } : {}) })),
         auto_mode_sessions: parts.filter((x) => x.permission_mode === 'auto' && x.state !== 'closed').map((x) => `${x.agent}:${x.name}`),
         conversations: { pending: convs.filter((c) => c.state === 'pending').length, active: convs.filter((c) => c.state === 'active').length, ended: convs.filter((c) => c.state === 'ended').length },
         queued_deliveries: store.pendingDeliveries().length,
@@ -228,7 +232,7 @@ export async function handleCli(ctx: CliContext, method: CliMethod, raw: unknown
       const r = resolveAddress(store.participants().map((x) => ({ id: x.id, agent: x.agent, name: x.name, state: x.state, cwd: x.cwd })), String(p['address']), { local: true });
       if (!r.ok) return bad(r.reason, r.reason === 'recipient_ambiguous' ? `ambiguous: ${r.candidates!.map((c) => `${c.address} (${c.short_id}${c.folder ? `, ${c.folder}` : ''})`).join('; ')}` : 'no such participant');
       const x = store.participant(r.id)!;
-      if ((x.agent !== 'claude' && x.agent !== 'codex') || !x.session_id) return bad('invalid_message', 'only Claude Code and Codex sessions with a known session id can be reopened');
+      if (!canReopen(x)) return bad('invalid_message', 'only Claude Code and Codex sessions with a known session id can be reopened');
       return ok({ command: x.agent === 'codex' ? `codex resume ${x.session_id}` : `claude --resume ${x.session_id}`, cwd: x.cwd });
     }
     case 'cli.config_get': {

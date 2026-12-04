@@ -8,7 +8,9 @@ import { versionMismatch } from '../version.ts';
 export interface WatchStatus {
   bridge_version: string; pid: number; started_at?: string | null; cli_version?: string;
   policy: { ok: boolean; mode?: string; version?: number; reason?: string };
-  participants: Array<{ address: string; title?: string; short_id: string; state: string; permission_mode: string; folder?: string; project?: { key: string; label: string } | null }>;
+  participants: Array<{ address: string; title?: string; short_id: string; state: string; permission_mode: string; folder?: string; project?: { key: string; label: string } | null;
+    // 0.4.2+: where the session runs, and whether `agentbridge open` can print its resume command
+    place?: string | null; resumable?: boolean }>;
   auto_mode_sessions: string[];
   conversations: Record<string, number>;
   queued_deliveries: number;

@@ -245,6 +245,38 @@ function bridgeSocketPath(env = process.env) {
   return env.AGENTBRIDGE_SOCKET || join(agentbridgeHome(env), "run", "bridge.sock");
 }
 
+// src/place.ts
+import { execFileSync } from "node:child_process";
+var BY_TERM_PROGRAM = { "iTerm.app": "iterm", Apple_Terminal: "terminal", ghostty: "ghostty", WarpTerminal: "warp" };
+var BY_BUNDLE = {
+  "com.googlecode.iterm2": "iterm",
+  "com.apple.Terminal": "terminal",
+  "com.mitchellh.ghostty": "ghostty",
+  "dev.warp.Warp-Stable": "warp",
+  "com.microsoft.VSCode": "vscode",
+  "com.todesktop.230313mzl4w4u92": "cursor"
+};
+function sessionPlace(env, host2, runs) {
+  if (runs === "claude_app") return host2 === "claude" && env.CLAUDE_CODE_HOST_SESSION_ID ? `claude_app:${env.CLAUDE_CODE_HOST_SESSION_ID}` : void 0;
+  if (runs !== "terminal") return void 0;
+  const program = env.TERM_PROGRAM ?? "";
+  const bundleId = env.__CFBundleIdentifier;
+  const bundle = BY_BUNDLE[bundleId ?? ""];
+  if (program === "tmux") return bundle;
+  if (program === "vscode") return bundleId && !bundle ? void 0 : bundle === "cursor" ? bundle : "vscode";
+  if (program === "iTerm.app" && !env.TMUX && env.ITERM_SESSION_ID) return `iterm:${env.ITERM_SESSION_ID}`;
+  return BY_TERM_PROGRAM[program];
+}
+var ps = (field, pid) => execFileSync("/bin/ps", ["-o", `${field}=`, "-p", String(pid)], { encoding: "utf8", timeout: 1e3 }).trim();
+function runsIn(pid, read = ps) {
+  try {
+    if (/^tty/.test(read("tty", pid))) return "terminal";
+    return /\/Claude\.app\/Contents\/(Helpers\/disclaimer|MacOS\/Claude)$/.test(read("comm", read("ppid", pid))) ? "claude_app" : null;
+  } catch {
+    return null;
+  }
+}
+
 // src/start-bridge.ts
 import { spawn } from "node:child_process";
 import { accessSync, constants, readFileSync } from "node:fs";
@@ -298,7 +330,7 @@ function startBridgeDetached(cli, env = process.env) {
 }
 
 // src/version.ts
-var PLUGIN_VERSION = "0.4.1";
+var PLUGIN_VERSION = "0.4.2";
 var PLUGIN_NAME = "agentbridge";
 var MCP_SERVER_NAME = "agentbridge";
 var TOOL_NAME_PREFIX = `mcp__plugin_${PLUGIN_NAME}_${MCP_SERVER_NAME}__`;
@@ -361,6 +393,10 @@ async function runHook(stdin2, deps = {}) {
   const host2 = deps.host ?? "claude";
   const params = buildSessionEvent(input, deps.ppid ?? process.ppid, host2);
   if (!params) return "";
+  if (host2 === "codex" && params.event === "start") {
+    const place = sessionPlace(env, host2, runsIn(params.claude_pid));
+    if (place) params.place = place;
+  }
   const socket = bridgeSocketPath(env);
   let context = "";
   const codexStart = host2 === "codex" && params.event === "start";

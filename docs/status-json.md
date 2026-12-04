@@ -102,6 +102,7 @@ An approval: `type: "approval"`.
 | `answer_in` | address | The agent whose own permission prompt shows this approval |
 | `answer_with` | `prompt` or `cli` | `prompt`: answer in that agent's prompt. `cli`: that session can't show prompts (`dontAsk` mode), so use `agentbridge approve <approval_id>` |
 | `actions` | array | What the menu bar offers here (0.4.1+): see [actions](#actions). Empty until an invitation has reached its session; only `decline` when that session is closed |
+| `open` | object or null | Where that session can be opened (0.4.2+): see [open](#open) |
 
 A paused group (0.4.0+): `type: "group_paused"`. A group a Grok bot started that the loop guard paused (SPEC §6.7). No agent can continue it: only you, on this Mac.
 
@@ -117,7 +118,18 @@ A paused group (0.4.0+): `type: "group_paused"`. A group a Grok bot started that
 
 <a id="actions"></a>**Actions.** `actions` lists verbs the menu bar may run for a row: `resume` runs `agentbridge resume <conversation_id> --menu-bar`, `end` runs `agentbridge end <conversation_id>`, `approve` runs `agentbridge approve <approval_id> --menu-bar`, `decline` runs `agentbridge decline <approval_id>`. The bridge asks for Touch ID before anything changes, exactly as when you type the command; `decline` needs none. A reader maps verbs to commands from its own fixed table and ignores verbs it doesn't know; the snapshot never carries a command line. Rows without `actions` are for reading and copying only.
 
-Held messages: `type: "held_messages"`, `{agent, hold, count, text}`. `hold` says why they wait: `unknown_mode` (until someone types in the session), `closed`, `unreachable`, `policy`, `serialized`, `cap`, `retry`, `invite_wait`, `loop_guard` (its group is paused; the menu bar shows the `group_paused` row instead). `text` is the same sentence the terminal panel shows. Messages being delivered right now are not listed.
+<a id="open"></a>**Open.** `open` on an approval or held messages is `{app, id}`, or null when the bridge doesn't know where the session runs (sessions started before 0.4.2 or running in the background, for example). `app` is a short name and `id` that app's own id for the session, or null:
+
+| `app` | `id` | What the menu bar does |
+|---|---|---|
+| `claude_app` | `local_…` | Shows the session in the Claude app, also when it is closed |
+| `iterm` | `w0t1p0:…` or null | Shows that tab; without an id, only iTerm |
+| `terminal`, `ghostty`, `warp`, `vscode`, `cursor` | null | Brings the app forward |
+| `resume` | `claude:<short_id>` or `codex:<short_id>` | The session is closed: copies what `agentbridge open <id>` prints |
+
+As with actions, a reader maps `app` from its own fixed table, checks the form of `id`, and ignores names it doesn't know. The snapshot never carries a URL or a command line. Opening never types, approves or sends anything.
+
+Held messages: `type: "held_messages"`, `{agent, hold, count, text, open}`. `hold` says why they wait: `unknown_mode` (until someone types in the session), `closed`, `unreachable`, `policy`, `serialized`, `cap`, `retry`, `invite_wait`, `loop_guard` (its group is paused; the menu bar shows the `group_paused` row instead). `text` is the same sentence the terminal panel shows. Messages being delivered right now are not listed.
 
 ### agents
 
@@ -223,14 +235,17 @@ Made-up data (`agentbridge status --json`, trimmed to a few agents and conversat
       "expires_at": "2026-11-24T14:41:10.000Z",
       "conversation_id": "01JCONVPENDING",
       "answer_in": "codex:trading-bot",
-      "answer_with": "prompt"
+      "answer_with": "prompt",
+      "actions": ["approve", "decline"],
+      "open": { "app": "terminal", "id": null }
     },
     {
       "type": "held_messages",
       "agent": "claude:landing",
       "hold": "unknown_mode",
       "count": 2,
-      "text": "2 messages held until someone types in it (waiting for first prompt)"
+      "text": "2 messages held until someone types in it (waiting for first prompt)",
+      "open": { "app": "claude_app", "id": "local_1f0c2d3e-0000-4000-8000-000000000000" }
     }
   ],
   "agents": [

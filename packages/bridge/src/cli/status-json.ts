@@ -29,7 +29,14 @@ export interface NeedsApproval {
   answer_with: 'prompt' | 'cli';
   /** What the menu bar may do: nothing until an invitation reached its session, no `approve` for a closed session. */
   actions: NeedAction[];
+  open: NeedOpen | null;
 }
+/**
+ * What "Open session" opens for a row (null: nothing known). `app` is a short name and `id` that app's own id for the
+ * session; without an id only the app comes forward. `resume`: the session is closed; `id` is its address for
+ * `agentbridge open`, which prints the resume command. A reader maps `app` from its own fixed table and checks `id`.
+ */
+export interface NeedOpen { app: string; id: string | null }
 /**
  * What the menu bar can do for a "needs you" row. Each maps to a privileged CLI command that the bridge confirms with
  * Touch ID (§9.2): `resume` = `agentbridge resume <conversation_id>`, `end` = `agentbridge end <conversation_id>`.
@@ -49,7 +56,7 @@ export interface NeedsGroupPaused {
   paused_at: string | null;
   actions: NeedAction[];
 }
-export interface NeedsHeld { type: 'held_messages'; agent: string; hold: string; count: number; text: string }
+export interface NeedsHeld { type: 'held_messages'; agent: string; hold: string; count: number; text: string; open: NeedOpen | null }
 export interface StatusAgent {
   address: string; app: string; name: string; short_id: string; title: string | null;
   /** Permission mode of a Claude Code / Codex session; null for bots and before the session's first prompt. */
@@ -105,6 +112,15 @@ export function noPaths(s: string): string {
   return s.replace(ABS_PATH, (_m, pre: string, last: string) => `${pre}…/${last}`);
 }
 
+type Participant = WatchStatus['participants'][number];
+function needOpen(p: Participant | undefined): NeedOpen | null {
+  if (!p) return null;
+  const [app, id] = plainText(p.place).split(/:(.*)/s);
+  // a closed session can still be shown by the Claude app; a closed terminal session is gone from its tab
+  if (p.state === 'closed' && app !== 'claude_app') return p.resumable ? { app: 'resume', id: `${plainText(p.address).split(':')[0]}:${plainText(p.short_id)}` } : null;
+  return app && p.state !== 'gone' ? { app, id: id || null } : null;
+}
+
 /** One snapshot from a `cli.status {watch: true}` answer. Pure: `nowMs` is only used for `generated_at`. */
 export function buildStatusJson(s: WatchStatus, o: { cliVersion: string; nowMs: number }): StatusSnapshot {
   const v = buildPanel(s, { cliVersion: o.cliVersion, nowMs: o.nowMs });
@@ -143,10 +159,11 @@ export function buildStatusJson(s: WatchStatus, o: { cliVersion: string; nowMs: 
         conversation_id: a?.conversation_id ? plainText(a.conversation_id) : null,
         answer_in: w.participant, answer_with: NO_PROMPT_MODES.has(mode) ? 'cli' : 'prompt',
         actions: w.expiresInS === null ? [] : closed ? ['decline'] : ['approve', 'decline'],
+        open: needOpen(raw.get(w.participant)),
       });
     } else if (w.type === 'group_paused') {
       paused.push({ type: 'group_paused', conversation_id: w.id, initiator: w.initiator, members: w.members, paused_after: w.pausedAfter, held: w.held, paused_at: w.pausedAt, actions: ['resume', 'end'] });
-    } else held.push({ type: 'held_messages', agent: w.participant, hold: plainText(w.hold), count: w.count, text: noPaths(w.text) });
+    } else held.push({ type: 'held_messages', agent: w.participant, hold: plainText(w.hold), count: w.count, text: noPaths(w.text), open: needOpen(raw.get(w.participant)) });
   }
   approvals.sort((x, y) => (x.expires_at === y.expires_at ? cmp(x.approval_id, y.approval_id) : x.expires_at === null ? 1 : y.expires_at === null ? -1 : cmp(x.expires_at, y.expires_at)));
   held.sort((x, y) => cmp(x.agent, y.agent) || cmp(x.hold, y.hold));

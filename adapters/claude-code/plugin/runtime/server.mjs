@@ -1175,17 +1175,17 @@ var require_util = __commonJS({
         resultToName: (gen, items) => gen.var("items", items)
       })
     };
-    function evaluatedPropsToName(gen, ps) {
-      if (ps === true)
+    function evaluatedPropsToName(gen, ps2) {
+      if (ps2 === true)
         return gen.var("props", true);
       const props = gen.var("props", (0, codegen_1._)`{}`);
-      if (ps !== void 0)
-        setEvaluated(gen, props, ps);
+      if (ps2 !== void 0)
+        setEvaluated(gen, props, ps2);
       return props;
     }
     exports.evaluatedPropsToName = evaluatedPropsToName;
-    function setEvaluated(gen, props, ps) {
-      Object.keys(ps).forEach((p) => gen.assign((0, codegen_1._)`${props}${(0, codegen_1.getProperty)(p)}`, true));
+    function setEvaluated(gen, props, ps2) {
+      Object.keys(ps2).forEach((p) => gen.assign((0, codegen_1._)`${props}${(0, codegen_1.getProperty)(p)}`, true));
     }
     exports.setEvaluated = setEvaluated;
     var snippets = {};
@@ -28831,18 +28831,23 @@ var zToolResult = external_exports.object({
 });
 var zHello = external_exports.object({ protocol: external_exports.number().int(), client: external_exports.enum(["plugin", "hook", "cli"]), client_version: external_exports.string() });
 var zHelloResult = external_exports.object({ protocol: external_exports.number().int(), bridge_version: external_exports.string() });
+var PLACE_RE = /^[a-z_]{1,20}(:[A-Za-z0-9:_-]{1,100})?$/;
+var zPlace = external_exports.string().regex(PLACE_RE).optional().catch(void 0);
+var SESSION_ID_RE = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 var zSessionEvent = external_exports.object({
   event: external_exports.enum(["start", "end", "state"]),
   host: external_exports.enum(HOST_AGENTS).optional(),
   // default claude; codex asks for the standing instruction in the result (§11a)
   claude_pid: external_exports.number().int().positive(),
-  session_id: external_exports.string().min(1),
+  session_id: external_exports.string().regex(SESSION_ID_RE),
   source: external_exports.enum(["startup", "resume", "clear", "compact", "fork"]).optional(),
   // event=start
   permission_mode: zPermissionMode.optional(),
   // event=state (and any event that carries it)
   transcript_path: external_exports.string().optional(),
-  cwd: external_exports.string().optional()
+  cwd: external_exports.string().optional(),
+  place: zPlace
+  // Codex, event=start: its MCP server doesn't get the terminal's variables
 });
 var zRegister = external_exports.object({
   claude_pid: external_exports.number().int().positive(),
@@ -28853,7 +28858,9 @@ var zRegister = external_exports.object({
   inbox: external_exports.object({ socket: external_exports.string().min(1), token: external_exports.string().min(1) }).optional(),
   // Claude Code only (§11.3); Codex posts with codex queue
   plugin_version: external_exports.string(),
-  cwd: external_exports.string().optional()
+  cwd: external_exports.string().optional(),
+  place: zPlace
+  // Claude Code
 });
 var zRegisterResult = external_exports.object({ participant_id: zUlid, address: zAddress, epoch: external_exports.number().int().positive(), session_secret: external_exports.string() });
 var zReconnect = external_exports.object({ participant_id: zUlid, session_secret: external_exports.string(), claude_pid: external_exports.number().int().positive() });
@@ -29271,7 +29278,8 @@ var BridgeClient = class {
         tag_nonce: this.#o.tagNonce,
         ...this.#o.codex ? { host: "codex" } : { inbox: { socket: inbox2.socket, token: inbox2.token } },
         plugin_version: this.#o.pluginVersion,
-        ...this.#o.cwd ? { cwd: this.#o.cwd } : {}
+        ...this.#o.cwd ? { cwd: this.#o.cwd } : {},
+        ...this.#o.place ? { place: this.#o.place } : {}
       }, 5e3);
     }
     const r = IPC_METHODS.register_session.result.parse(reg);
@@ -31355,7 +31363,7 @@ function renderToolResult(r, nonce2, host2 = "claude") {
 }
 
 // src/version.ts
-var PLUGIN_VERSION = "0.4.1";
+var PLUGIN_VERSION = "0.4.2";
 var PLUGIN_NAME = "agentbridge";
 var MCP_SERVER_NAME = "agentbridge";
 var TOOL_NAME_PREFIX = `mcp__plugin_${PLUGIN_NAME}_${MCP_SERVER_NAME}__`;
@@ -31402,6 +31410,38 @@ function bridgeSocketPath(env2 = process.env) {
   return env2.AGENTBRIDGE_SOCKET || join(agentbridgeHome(env2), "run", "bridge.sock");
 }
 
+// src/place.ts
+import { execFileSync as execFileSync2 } from "node:child_process";
+var BY_TERM_PROGRAM = { "iTerm.app": "iterm", Apple_Terminal: "terminal", ghostty: "ghostty", WarpTerminal: "warp" };
+var BY_BUNDLE = {
+  "com.googlecode.iterm2": "iterm",
+  "com.apple.Terminal": "terminal",
+  "com.mitchellh.ghostty": "ghostty",
+  "dev.warp.Warp-Stable": "warp",
+  "com.microsoft.VSCode": "vscode",
+  "com.todesktop.230313mzl4w4u92": "cursor"
+};
+function sessionPlace(env2, host2, runs) {
+  if (runs === "claude_app") return host2 === "claude" && env2.CLAUDE_CODE_HOST_SESSION_ID ? `claude_app:${env2.CLAUDE_CODE_HOST_SESSION_ID}` : void 0;
+  if (runs !== "terminal") return void 0;
+  const program = env2.TERM_PROGRAM ?? "";
+  const bundleId = env2.__CFBundleIdentifier;
+  const bundle = BY_BUNDLE[bundleId ?? ""];
+  if (program === "tmux") return bundle;
+  if (program === "vscode") return bundleId && !bundle ? void 0 : bundle === "cursor" ? bundle : "vscode";
+  if (program === "iTerm.app" && !env2.TMUX && env2.ITERM_SESSION_ID) return `iterm:${env2.ITERM_SESSION_ID}`;
+  return BY_TERM_PROGRAM[program];
+}
+var ps = (field, pid) => execFileSync2("/bin/ps", ["-o", `${field}=`, "-p", String(pid)], { encoding: "utf8", timeout: 1e3 }).trim();
+function runsIn(pid, read = ps) {
+  try {
+    if (/^tty/.test(read("tty", pid))) return "terminal";
+    return /\/Claude\.app\/Contents\/(Helpers\/disclaimer|MacOS\/Claude)$/.test(read("comm", read("ppid", pid))) ? "claude_app" : null;
+  } catch {
+    return null;
+  }
+}
+
 // src/server-main.ts
 var log = (msg) => {
   process.stderr.write(`[agentbridge] ${msg}
@@ -31420,7 +31460,8 @@ var client = new BridgeClient({
   ...host === "codex" ? { codex: new CodexQueuePoster(codexBinary(process.ppid, env)) } : {},
   pluginVersion: PLUGIN_VERSION,
   cwd: process.cwd(),
-  log
+  log,
+  ...host === "claude" ? { place: sessionPlace(env, host, runsIn(process.ppid)) } : {}
 });
 var server = createMcpServer({ nonce, version: PLUGIN_VERSION, caller: client, host });
 var exiting = false;

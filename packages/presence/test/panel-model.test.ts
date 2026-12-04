@@ -252,3 +252,31 @@ test('item 39: group invitations, closed sessions, undelivered invitations, bad 
   // a bridge that sends no actions: the copy-only row, as before
   assert.deepEqual([older!.request, older!.actions], [undefined, []]);
 });
+
+test('item 40: "Open session" opens only from its own table, with an id in its exact form', async (t) => {
+  if (skip) return t.skip(skip);
+  const s = requests() as { needs_you: Array<Record<string, unknown>> };
+  const base = s.needs_you[1]!;
+  const opens = async (list: unknown[]): Promise<unknown[]> => {
+    s.needs_you = list.map((open) => ({ ...base, open }));
+    return (await requestRows(s)).map((r) => {
+      const o = (r as unknown as { open?: { label: string; bundle?: string; url?: string; args?: string[] } }).open;
+      return o ? [o.label, o.bundle ?? null, o.url ?? o.args ?? null] : null;
+    });
+  };
+  const [claude, iterm] = ['com.anthropic.claudefordesktop', 'com.googlecode.iterm2'];
+  assert.deepEqual(await opens([
+    { app: 'claude_app', id: 'local_1111-2222' }, { app: 'iterm', id: 'w0t1p0:AAAA-1111' }, { app: 'terminal', id: null }, { app: 'resume', id: 'claude:c0c0c0' },
+  ]), [
+    ['Open session', claude, 'claude://code/continue?session=local_1111-2222'], ['Open session', iterm, 'iterm2:reveal?sessionid=w0t1p0:AAAA-1111'],
+    ['Open Terminal', 'com.apple.Terminal', null], ['Copy command', null, ['open', 'claude:c0c0c0']],
+  ]);
+  // a bad id never reaches a URL or a command; an unknown app gets no button
+  assert.deepEqual(await opens([
+    { app: 'claude_app', id: 'local_1&q=run' }, { app: 'claude_app', id: 'last' }, { app: 'claude_app', id: 'local_1\n' }, { app: 'iterm', id: 'w0t1p0:A&command=x' },
+    { app: 'terminal', id: 'https://example.com' }, { app: 'resume', id: '--home=/tmp/x' }, { app: 'com.example.other', id: 'x' }, null,
+  ]), [
+    ['Open Claude', claude, null], ['Open Claude', claude, null], ['Open Claude', claude, null], ['Open iTerm', iterm, null],
+    ['Open Terminal', 'com.apple.Terminal', null], null, null, null,
+  ]);
+});

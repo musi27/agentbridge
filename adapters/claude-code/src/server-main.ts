@@ -6,6 +6,7 @@ import { BridgeClient } from './bridge-client.ts';
 import { CodexQueuePoster, codexBinary, hostFrom } from './codex.ts';
 import { createMcpServer } from './mcp-server.ts';
 import { bridgeSocketPath } from './paths.ts';
+import { runsIn, sessionPlace } from './place.ts';
 import { PLUGIN_VERSION } from './version.ts';
 
 const log = (msg: string): void => { process.stderr.write(`[agentbridge] ${msg}\n`); };
@@ -22,6 +23,7 @@ const client = new BridgeClient({
   socketPath: bridgeSocketPath(env), claudePid: process.ppid, tagNonce: nonce, inbox,
   ...(host === 'codex' ? { codex: new CodexQueuePoster(codexBinary(process.ppid, env)) } : {}),
   pluginVersion: PLUGIN_VERSION, cwd: process.cwd(), log,
+  ...(host === 'claude' ? { place: sessionPlace(env, host, runsIn(process.ppid)) } : {}),
 });
 const server = createMcpServer({ nonce, version: PLUGIN_VERSION, caller: client, host });
 

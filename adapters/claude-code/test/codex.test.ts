@@ -82,8 +82,8 @@ test('MCP server (codex): bridge_confirm under auto-review never reaches the bri
 });
 
 test('hook (codex): session events carry host; SessionStart prints the returned instruction as additionalContext', async () => {
-  const p = buildSessionEvent({ hook_event_name: 'SessionStart', session_id: 'th-1', source: 'startup', permission_mode: 'default', cwd: '/w' }, 42, 'codex');
-  assert.deepEqual(p, { event: 'start', claude_pid: 42, session_id: 'th-1', host: 'codex', source: 'startup', permission_mode: 'default', cwd: '/w' });
+  const p = buildSessionEvent({ hook_event_name: 'SessionStart', session_id: '01a235f2-0000-7000-8000-000000000001', source: 'startup', permission_mode: 'default', cwd: '/w' }, 42, 'codex');
+  assert.deepEqual(p, { event: 'start', claude_pid: 42, session_id: '01a235f2-0000-7000-8000-000000000001', host: 'codex', source: 'startup', permission_mode: 'default', cwd: '/w' });
   IPC_METHODS.session_event.params.parse(p);
   const { dir, cleanup } = tempDir('abcxh-');
   const bridge = await new FakeBridge(join(dir, 'b.sock')).listen();
@@ -91,12 +91,12 @@ test('hook (codex): session events carry host; SessionStart prints the returned 
   bridge.handlers.session_event = (params) => ((params as { host?: string }).host === 'codex' ? { ok: true, context } : { ok: true });
   try {
     const env = { AGENTBRIDGE_SOCKET: bridge.path };
-    const out = await runHook(JSON.stringify({ hook_event_name: 'SessionStart', session_id: 'th-1', source: 'startup' }), { env, ppid: 42, host: 'codex' });
+    const out = await runHook(JSON.stringify({ hook_event_name: 'SessionStart', session_id: '01a235f2-0000-7000-8000-000000000001', source: 'startup' }), { env, ppid: 42, host: 'codex' });
     assert.deepEqual(JSON.parse(out), { hookSpecificOutput: { hookEventName: 'SessionStart', additionalContext: context } });
-    assert.equal(await runHook(JSON.stringify({ hook_event_name: 'UserPromptSubmit', session_id: 'th-1', permission_mode: 'default' }), { env, ppid: 42, host: 'codex' }), '');
-    assert.equal(await runHook(JSON.stringify({ hook_event_name: 'SessionStart', session_id: 'c-1', source: 'startup' }), { env, ppid: 43 }), '');
+    assert.equal(await runHook(JSON.stringify({ hook_event_name: 'UserPromptSubmit', session_id: '01a235f2-0000-7000-8000-000000000001', permission_mode: 'default' }), { env, ppid: 42, host: 'codex' }), '');
+    assert.equal(await runHook(JSON.stringify({ hook_event_name: 'SessionStart', session_id: '01a235f2-0000-7000-8000-000000000003', source: 'startup' }), { env, ppid: 43 }), '');
     // bridge offline + no CLI: the message uses Codex's output format
-    const off = await runHook(JSON.stringify({ hook_event_name: 'SessionStart', session_id: 'th-2', source: 'startup' }), { env: { AGENTBRIDGE_SOCKET: join(dir, 'none.sock') }, ppid: 44, host: 'codex', findCli: () => null, setupInProgress: () => false });
+    const off = await runHook(JSON.stringify({ hook_event_name: 'SessionStart', session_id: '01a235f2-0000-7000-8000-000000000002', source: 'startup' }), { env: { AGENTBRIDGE_SOCKET: join(dir, 'none.sock') }, ppid: 44, host: 'codex', findCli: () => null, setupInProgress: () => false });
     assert.match(JSON.parse(off).hookSpecificOutput.additionalContext, /bridge is not running/);
   } finally { await bridge.close(); cleanup(); }
 });

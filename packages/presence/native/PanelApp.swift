@@ -223,6 +223,41 @@ final class ActionRunner: ObservableObject {
     onFailure()
   }
 
+  /// Another app came to the front.
+  var onOpened: () -> Void = {}
+
+  /// Brings a row's session forward (`sessionOpen` made `o` from its fixed table). `copied`: it copied a command instead.
+  func open(_ o: SessionOpen, row: NeedRow, copied: @escaping () -> Void) {
+    let a = NeedAction(verb: "open", target: row.id, label: o.label, help: o.help, about: row.target)
+    failures.removeAll { $0.id == a.id }
+    if let args = o.args {
+      guard !command.isEmpty else { fail(a, "This panel wasn't started by agentbridge: run agentbridge \(args.joined(separator: " "))"); return }
+      let p = Process()
+      p.executableURL = URL(fileURLWithPath: command[0])
+      p.arguments = Array(command.dropFirst()) + args + homeArgs
+      let out = Pipe(), err = Pipe(); p.standardOutput = out; p.standardError = err; p.standardInput = FileHandle.nullDevice
+      p.terminationHandler = { [weak self] proc in
+        let text = String(data: out.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8)?.trimmingCharacters(in: .newlines) ?? ""
+        let why = String(data: err.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8) ?? ""
+        DispatchQueue.main.async {
+          guard proc.terminationStatus == 0, !text.isEmpty else { self?.fail(a, actionError(why)); return }
+          NSPasteboard.general.clearContents(); NSPasteboard.general.setString(text, forType: .string)
+          copied()
+        }
+      }
+      do { try p.run() } catch { fail(a, error.localizedDescription) }
+      return
+    }
+    guard let bundle = o.bundle, let app = NSWorkspace.shared.urlForApplication(withBundleIdentifier: bundle) else { fail(a, "Its app wasn't found on this Mac."); return }
+    let config = NSWorkspace.OpenConfiguration()
+    let done: (NSRunningApplication?, Error?) -> Void = { [weak self] _, e in
+      DispatchQueue.main.async { if let e { self?.fail(a, e.localizedDescription) } else { self?.onOpened() } }
+    }
+    // the app is named, so no other program that claims the URL scheme gets it
+    if let url = o.url.flatMap(URL.init(string:)) { NSWorkspace.shared.open([url], withApplicationAt: app, configuration: config, completionHandler: done) }
+    else { NSWorkspace.shared.openApplication(at: app, configuration: config, completionHandler: done) }
+  }
+
   func run(_ a: NeedAction) {
     guard !isBusy(a.target) else { return }
     guard !command.isEmpty else { fail(a, "This panel wasn't started by agentbridge: run agentbridge \(a.verb) \(a.target)"); return }
@@ -620,6 +655,22 @@ struct CopyButton: View {
   }
 }
 
+/// "Open session" / "Open Terminal" / "Copy command".
+struct OpenSessionButton: View {
+  let open: SessionOpen; let row: NeedRow
+  @ObservedObject var runner: ActionRunner
+  @State private var copied = false
+  var body: some View {
+    Button(copied ? "Copied" : open.label) {
+      runner.open(open, row: row) {
+        copied = true
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) { copied = false }
+      }
+    }
+    .controlSize(.small).fixedSize().help(open.help).accessibilityLabel("\(open.label), \(row.target)")
+  }
+}
+
 struct Diamond: View {
   let color: Color; var size: CGFloat = 7
   var body: some View { RoundedRectangle(cornerRadius: 1.5).fill(color).frame(width: size, height: size).rotationEffect(.degrees(45)) }
@@ -695,12 +746,12 @@ struct NeedsYouSection: View {
         (Text(bareName(r.target)).fontWeight(.semibold) + Text(r.meta.isEmpty ? "" : " · \(r.meta)"))
           .lineLimit(1).truncationMode(.middle)
         Spacer(minLength: 4)
-        CopyButton(value: r.copy, label: r.copyLabel)
+        if let o = r.open, let runner { OpenSessionButton(open: o, row: r, runner: runner) } else { CopyButton(value: r.copy, label: r.copyLabel) }
       }
       if !r.context.isEmpty {
         Text(r.context).font(.system(size: 11)).foregroundColor(.secondary).lineLimit(1).truncationMode(.tail).padding(.leading, 14)
       }
-      if !r.actions.isEmpty, let runner { NeedActionsView(actions: r.actions, runner: runner).padding(.leading, 14).padding(.top, 3) }
+      if !r.actions.isEmpty, let runner { NeedActionsView(actions: r.actions, row: r, runner: runner).padding(.leading, 14).padding(.top, 3) }
     }
     .help(r.detail)
   }
@@ -731,7 +782,7 @@ struct NeedRequestView: View {
       ForEach(request.warnings, id: \.self) { w in
         Text(verbatim: w).font(.system(size: 11)).foregroundColor(.abNeed).fixedSize(horizontal: false, vertical: true)
       }
-      if !row.actions.isEmpty, let runner { NeedActionsView(actions: row.actions, runner: runner).padding(.top, 2) }
+      if !row.actions.isEmpty || row.open != nil, let runner { NeedActionsView(actions: row.actions, row: row, runner: runner).padding(.top, 2) }
     }
     .font(.system(size: 12))
   }
@@ -740,6 +791,7 @@ struct NeedRequestView: View {
 /// "Continue…  End…" under a row; while one runs, "Waiting for Touch ID…".
 struct NeedActionsView: View {
   let actions: [NeedAction]
+  let row: NeedRow
   @ObservedObject var runner: ActionRunner
   var body: some View {
     VStack(alignment: .leading, spacing: 3) {
@@ -748,9 +800,10 @@ struct NeedActionsView: View {
           let b = Button(a.label) { runner.run(a) }.controlSize(.small).help(a.help).disabled(runner.isBusy(a.target))
           if i == 0 && a.verb != "decline" { b.buttonStyle(.borderedProminent).tint(.abNeed) } else { b }
         }
-        if actions.contains(where: { $0.verb != "decline" && runner.running.contains($0.id) }) {
-          Text("Waiting for Touch ID…").font(.system(size: 11)).foregroundColor(.secondary)
-        }
+        if let o = row.open { OpenSessionButton(open: o, row: row, runner: runner) }
+      }
+      if actions.contains(where: { $0.verb != "decline" && runner.running.contains($0.id) }) {
+        Text("Waiting for Touch ID…").font(.system(size: 11)).foregroundColor(.secondary)
       }
     }
   }
@@ -1012,6 +1065,7 @@ final class PanelAppDelegate: NSObject, NSApplicationDelegate {
     notifier.onOpen = { [weak self] id in self?.store.focus = id; self?.showDropdown() }
     // only the live panel posts notifications (not a saved snapshot shown for a design check)
     notifier.onAction = { [weak self] a in self?.store.actions.run(a) }
+    store.actions.onOpened = { [weak self] in self?.popover.performClose(nil) }
     store.actions.onFailure = { [weak self] in if self?.graphWindow.isVisible != true { self?.showDropdown() } }
     notifier.onPermission = { [weak self] p in self?.store.setPermission(p) }
     if store.config.snapshotFile == nil && !store.config.command.isEmpty { notifier.start() }

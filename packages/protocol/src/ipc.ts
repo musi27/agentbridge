@@ -37,16 +37,25 @@ export type ToolResult = z.infer<typeof zToolResult>;
 const zHello = z.object({ protocol: z.number().int(), client: z.enum(['plugin', 'hook', 'cli']), client_version: z.string() });
 const zHelloResult = z.object({ protocol: z.number().int(), bridge_version: z.string() });
 
+/** Where a session runs, for AgentBridge.app's "Open session": an app's short name, and an id it can open (§7.3). */
+export const PLACE_RE = /^[a-z_]{1,20}(:[A-Za-z0-9:_-]{1,100})?$/;
+// a place this bridge can't read never fails the registration
+const zPlace = z.string().regex(PLACE_RE).optional().catch(undefined);
+
+/** Claude Code and Codex both name sessions with a UUID. The id ends up in a command you paste into a shell (`agentbridge open`). */
+export const SESSION_ID_RE = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
+
 /** Hook → bridge (unauthenticated; bridge verifies the socket peer is a child of claude_pid, §10). */
 const zSessionEvent = z.object({
   event: z.enum(['start', 'end', 'state']),
   host: z.enum(HOST_AGENTS).optional(), // default claude; codex asks for the standing instruction in the result (§11a)
   claude_pid: z.number().int().positive(),
-  session_id: z.string().min(1),
+  session_id: z.string().regex(SESSION_ID_RE),
   source: z.enum(['startup', 'resume', 'clear', 'compact', 'fork']).optional(), // event=start
   permission_mode: zPermissionMode.optional(), // event=state (and any event that carries it)
   transcript_path: z.string().optional(),
   cwd: z.string().optional(),
+  place: zPlace, // Codex, event=start: its MCP server doesn't get the terminal's variables
 });
 
 /** Plugin MCP server → bridge. */
@@ -57,6 +66,7 @@ const zRegister = z.object({
   inbox: z.object({ socket: z.string().min(1), token: z.string().min(1) }).optional(), // Claude Code only (§11.3); Codex posts with codex queue
   plugin_version: z.string(),
   cwd: z.string().optional(),
+  place: zPlace, // Claude Code
 });
 const zRegisterResult = z.object({ participant_id: zUlid, address: zAddress, epoch: z.number().int().positive(), session_secret: z.string() });
 const zReconnect = z.object({ participant_id: zUlid, session_secret: z.string(), claude_pid: z.number().int().positive() });

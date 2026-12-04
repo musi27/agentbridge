@@ -5,7 +5,7 @@ import { runWatch, ENTER_SCREEN, LEAVE_SCREEN } from '../src/cli/watch.ts';
 import { main } from '../src/cli/main.ts';
 import { IpcClient } from '../src/ipc/client.ts';
 import { fixtureStatus, NOW } from './fixtures/panel-status.ts';
-import { ipcHarness, cleanup, FakePlugin, hookEvent } from './ipc-helpers.ts';
+import { ipcHarness, cleanup, FakePlugin, hookEvent, sid } from './ipc-helpers.ts';
 
 const view = (s = fixtureStatus(), cliVersion = '0.2.3') => buildPanel(s, { cliVersion, nowMs: NOW });
 
@@ -156,7 +156,7 @@ test('status --watch over ipc: one read-only snapshot with conversations; notice
   try {
     const a = await FakePlugin.connect(h, 100, { cwd: '/w/alice' });
     const b = await FakePlugin.connect(h, 200, { cwd: '/w/bob' });
-    await hookEvent(h, { event: 'state', claude_pid: 100, session_id: 'sa', permission_mode: 'default' });
+    await hookEvent(h, { event: 'state', claude_pid: 100, session_id: sid('sa'), permission_mode: 'default' });
     const r = await a.tool('bridge_start_conversation', { peer: 'claude:bob', topic: 'review \u001b[2Jplease', first_message: 'hi' });
     await a.tool('bridge_confirm', r.approval);
     h.svc.store.insertEvent({ ts: Date.now(), level: 'warning', type: 'popup', participant_id: null, conversation_id: null, data: JSON.stringify({ title: 'agentbridge: test', body: 'a notice' }), popup: 1 });

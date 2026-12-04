@@ -10,6 +10,8 @@ export interface ParticipantRow {
   state: ParticipantState; epoch: number; bot_id: string | null; created_at: number; updated_at: number;
   /** Git repository root of `cwd` (or `cwd` itself outside a repository); computed once when `cwd` is set. */
   project_root?: string | null;
+  /** Where the session runs: `<app>` or `<app>:<id>` (PLACE_RE). Null when unknown. */
+  place?: string | null;
 }
 export interface SessionRow {
   session_id: string; participant_id: string; claude_pid: number | null; source: string | null; transcript_path: string | null;

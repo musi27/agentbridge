@@ -349,6 +349,7 @@ The mode is global and changed only via `agentbridge config set` (user presence)
 - **The menu bar is asked first.** While AgentBridge.app's panel runs and may post notifications, its status stream says it can answer requests (`panel_approves`, trusted for 15 s). Without notifications it doesn't, and sessions ask in their own prompt as usual; the buttons still work. Then a request tool returns `awaiting_local_approval` with the approval's facts and a hint, and an invite notice says the same: tell the user, and call `bridge_confirm` only if they ask to answer in the session. A false claim approves nothing: it only delays the session's own prompt until the user asks for it.
 - **The panel stops:** when its signal is 15 s old, every session with a request left to it gets an `approval_ask_here` notice, and asks in its own prompt.
 - **Notification:** the panel posts one when a request can be approved (title: who asks whom; body: the topic, quoted and shortened, and for more turns the old and new limit). Clicking it only opens the request; it has no buttons.
+- **Open session (0.4.2):** a request, or messages held for a session, can bring that session to the front (status JSON `open`, `docs/status-json.md`). The bridge keeps where each session runs in `participants.place`: `<app>` or `<app>:<id>`, sent by the plugin at registration (Claude Code) or by the SessionStart hook (Codex); a session in the background has none. The Claude app and iTerm open the exact session; other terminals, tmux and editors only come forward; a closed terminal session offers its resume command. AgentBridge.app maps the app name and checks the id itself, and uses no Automation permission. It only opens: nothing is typed, approved or sent.
 - **The session learns the answer.** After `approve` or `decline` of a `start` or `extend`, the requester gets an `approval_answered` notice. An accepted invitation's first message follows with a notice; a declined one tells the inviter. A group member accepted for hears it at once if others still have to answer. An approval that takes effect nowhere (conversation ended, rate limited) is reported to the session too, and stays on screen in the panel until dismissed.
 - **Answered in both places:** the first answer counts. For 10 minutes a later `bridge_confirm` or `bridge_cancel` from the same session gets the earlier result. A No after an approval ends nothing: the agent is told to ask the user whether to end the conversation, or, for more turns, that the new limit already applies.
 - An approval whose session is closed can be declined, not approved.
@@ -556,7 +557,7 @@ Within the §2.3 boundary this protects against agents casually or accidentally 
   1. **The SessionStart hook** (a direct child of `claude`) calls `session_event { claude_pid, session_id, source, transcript_path, cwd }`.
      - `claude_pid` is the hook's parent PID.
      - The hook gets **no** `permission_mode` on SessionStart.
-  2. **The MCP server** (also a direct child of `claude`) reads `CLAUDE_CODE_MESSAGING_SOCKET` and `CLAUDE_CODE_MESSAGING_TOKEN` from its own environment. It then calls `register_session { claude_pid, inbox: {socket, token}, tag_nonce }`. The bridge:
+  2. **The MCP server** (also a direct child of `claude`) reads `CLAUDE_CODE_MESSAGING_SOCKET` and `CLAUDE_CODE_MESSAGING_TOKEN` from its own environment. It then calls `register_session { claude_pid, inbox: {socket, token}, tag_nonce, place? }`. The bridge:
      - verifies the connecting process is a child of `claude_pid` (macOS `proc_pidinfo`; best effort, §2.3)
      - binds the connection to the participant for that Claude process (creating it if new)
      - increments the registration epoch
@@ -1050,7 +1051,7 @@ Repeat only for a new bot, a rotated key, a deleted or paused routine, or a rela
 ### 15.4 Schema
 
 **Tables:**
-- `participants` (with `project_root`, the git repository root of the participant's folder, since migration 4)
+- `participants` (with `project_root`, the git repository root of the participant's folder, since migration 4, and `place`, where the session runs, since migration 7)
 - `sessions` (Claude session IDs ↔ participant, link history)
 - `bots`
 - `conversations` (with `is_group` since migration 5; `resumed_seq` since migration 6, where the user last continued a paused Grok-started group, §6.7)

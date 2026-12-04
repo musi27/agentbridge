@@ -4,7 +4,7 @@ agentbridge lets your local Claude Code sessions and your Grok Bot hold two-way 
 You approve every conversation yourself, through Claude Code's own permission prompt, which the AI can trigger but cannot answer.
 It is open source (MIT): a small background service on your Mac (the **bridge**) does the work, and a **relay** lets Grok, which runs in the cloud, reach it.
 
-> **Status: v0.4.1 (macOS only).** Commands and names may still change before 1.0.
+> **Status: v0.4.2 (macOS only).** Commands and names may still change before 1.0.
 > [SPEC.md](SPEC.md) is the design and threat model.
 
 **Not affiliated with xAI, SpaceX Super Intelligence (SpaceXSI), Cursor (Anysphere) or Anthropic.** agentbridge is an
@@ -208,6 +208,8 @@ Click it for:
   request to see who asks, the topic and the turn limit, then **Approve…** (Touch ID) or **Decline**. While the panel
   runs with notifications on, sessions leave the question to it and a notification tells you; to answer in the session
   instead, tell the agent so.
+  **Open session** brings the session itself to the front: the exact one in the Claude app and iTerm, only the app in other
+  terminals. For a closed terminal session, **Copy command** copies the command that reopens it.
 - **Conversations**: live ones with their topic, the two agents, turns used, and who approved them, how and when
   (hover the ✓). Conversations that ended today fold into one line.
 - **Agents**: your sessions and bots grouped by project or by app, each group with a small bar of who is talking,
@@ -218,7 +220,7 @@ talking to whom, and dashed coral lines for invitations waiting on you. Click a 
 approvals and turns over time. Zoom in for one card per agent; drag bubbles to arrange them (View → Reset Layout
 puts them back), or switch to a list from the toolbar.
 
-The window shows requests in its side pane, with the same buttons.
+The window shows requests and held messages in its side pane, with the same buttons.
 
 It never shows message text. When the loop guard pauses a group a Grok bot started, the notification and the dropdown both offer **Continue…** and **End…**, which ask for Touch ID. Only you can continue such a
 group, never an agent; in a terminal it is `agentbridge resume <id>`. It reads `agentbridge status --watch --json` ([schema](docs/status-json.md)),

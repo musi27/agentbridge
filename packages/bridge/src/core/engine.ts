@@ -86,7 +86,7 @@ export interface ConnHandle {
 }
 const entryFor = (c: ConnHandle, x: { epoch: number; nonce: string; claude_pid: number }): LinkEntry =>
   ({ link: c.link, epoch: x.epoch, nonce: x.nonce, connId: c.connId, claude_pid: x.claude_pid, close: c.close, replace: c.replace ?? (() => c.close()) });
-interface PidInfo { session_id: string; source: string; transcript_path: string | null; cwd: string | null; at: number; permission_mode?: PermissionMode }
+interface PidInfo { session_id: string; source: string; transcript_path: string | null; cwd: string | null; at: number; permission_mode?: PermissionMode; place?: string }
 
 export type EngineError = { error: { code: Reason | 'unauthenticated' | 'method_not_found' | 'internal'; message: string } };
 const err = (code: EngineError['error']['code'], message: string): EngineError => ({ error: { code, message } });
@@ -317,12 +317,12 @@ export class Engine {
   }
 
   /** Hook → bridge (§10). The IPC layer has already checked the peer is a child of claude_pid (best effort). */
-  sessionEvent(e: { event: 'start' | 'end' | 'state'; claude_pid: number; session_id: string; source?: string | undefined; permission_mode?: PermissionMode | undefined; transcript_path?: string | undefined; cwd?: string | undefined }): void {
+  sessionEvent(e: { event: 'start' | 'end' | 'state'; claude_pid: number; session_id: string; source?: string | undefined; permission_mode?: PermissionMode | undefined; transcript_path?: string | undefined; cwd?: string | undefined; place?: string | undefined }): void {
     const now = this.clock.now();
     if (e.event === 'start') {
       const source = e.source ?? 'startup';
       // Codex reports the mode at SessionStart, often before its MCP server registers: keep it for registration
-      this.pidInfo.set(e.claude_pid, { session_id: e.session_id, source, transcript_path: e.transcript_path ?? null, cwd: e.cwd ?? null, at: now, ...(e.permission_mode ? { permission_mode: e.permission_mode } : {}) });
+      this.pidInfo.set(e.claude_pid, { session_id: e.session_id, source, transcript_path: e.transcript_path ?? null, cwd: e.cwd ?? null, at: now, ...(e.permission_mode ? { permission_mode: e.permission_mode } : {}), ...(e.place ? { place: e.place } : {}) });
       const linked = this.participantForPid(e.claude_pid);
       const known = this.store.session(e.session_id);
       // `--resume` while the session still runs in another terminal: keep both; the new process is its own participant
@@ -337,7 +337,8 @@ export class Engine {
       }
       const ws = this.pidWaiters.get(e.claude_pid); if (ws) { this.pidWaiters.delete(e.claude_pid); for (const w of ws) w(); }
     }
-    const p = this.participantForPid(e.claude_pid) ?? (() => { const s = this.store.session(e.session_id); return s ? this.store.participant(s.participant_id) : undefined; })();
+    const own = this.participantForPid(e.claude_pid);
+    const p = own ?? (() => { const s = this.store.session(e.session_id); return s ? this.store.participant(s.participant_id) : undefined; })();
     if (!p) return;
     if (e.event === 'end') {
       // early hint only; MCP disconnect is authoritative
@@ -347,6 +348,8 @@ export class Engine {
       this.store.updateParticipant(p.id, { state: p.inbound === 'accept' ? 'live' : 'unreachable', updated_at: now });
       this.afterLive(p.id);
     }
+    // never on the session id's owner: after a resume that may still run in another terminal
+    if (e.place && own) this.store.updateParticipant(own.id, { place: e.place });
     if (e.permission_mode) this.setPermissionMode(p.id, e.permission_mode);
     if (e.transcript_path && e.transcript_path !== p.transcript_path) this.store.updateParticipant(p.id, { transcript_path: e.transcript_path });
     const tp = e.transcript_path ?? p.transcript_path; if (tp) this.refreshTitle(p.id, tp);
@@ -377,14 +380,14 @@ export class Engine {
       const epoch = Math.max(target.epoch, prov.epoch) + 1;
       this.links.delete(provisionalId); this.links.set(targetId, { ...l, epoch });
       for (const [s, v] of this.secrets) if (v.participant_id === provisionalId) this.secrets.set(s, { ...v, participant_id: targetId, epoch });
-      this.store.updateParticipant(targetId, { epoch, state: target.inbound === 'accept' ? 'live' : 'unreachable', claude_pid: l.claude_pid, updated_at: this.clock.now() });
+      this.store.updateParticipant(targetId, { epoch, state: target.inbound === 'accept' ? 'live' : 'unreachable', claude_pid: l.claude_pid, place: prov.place ?? null, updated_at: this.clock.now() });
       this.afterLive(targetId);
     }
     this.event('info', 'participant_adopted', { provisional: provisionalId }, targetId);
   }
 
   /** Plugin MCP server → bridge (§10 step 2). Returns the binding for this connection. */
-  async registerSession(r: { claude_pid: number; host?: 'claude' | 'codex' | undefined; tag_nonce: string; inbox?: { socket: string; token: string } | undefined; plugin_version: string; cwd?: string | undefined },
+  async registerSession(r: { claude_pid: number; host?: 'claude' | 'codex' | undefined; tag_nonce: string; inbox?: { socket: string; token: string } | undefined; plugin_version: string; cwd?: string | undefined; place?: string | undefined },
     conn: ConnHandle): Promise<{ participant_id: string; address: string; epoch: number; session_secret: string } | EngineError> {
     const open = (): boolean => !this.stopped && (conn.isOpen ? conn.isOpen() : true);
     const alreadyLinked = [...this.links.values()].some((l) => l.claude_pid === r.claude_pid);
@@ -418,6 +421,8 @@ export class Engine {
     this.secrets.set(secret, { participant_id: p.id, claude_pid: r.claude_pid, nonce: r.tag_nonce, epoch });
     this.links.set(p.id, entryFor(conn, { epoch, nonce: r.tag_nonce, claude_pid: r.claude_pid }));
     this.store.updateParticipant(p.id, { epoch, claude_pid: r.claude_pid, inbound, state: inbound === 'accept' ? 'live' : 'unreachable', updated_at: now, ...(cwd && !p.cwd ? cwdPatch(cwd) : {}) });
+    // Codex reports its place with SessionStart, which a restarted bridge hasn't seen: then the stored one stays
+    if (host === 'claude' || info) this.store.updateParticipant(p.id, { place: (host === 'claude' ? r.place : info?.place) ?? null });
     if (info) {
       const owner = this.store.session(info.session_id)?.participant_id;
       // a session id still live in another Claude process stays linked there (`--resume` in a second terminal)

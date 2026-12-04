@@ -100,7 +100,7 @@ Drag a group chip to move it; its spot is saved per grouping (`agentPanel.chipPo
 (or ↺ by the zoom controls) puts the chips back.
 Read-only, like the dropdown, except for the "Needs you" buttons (Approve / Decline on a request, Continue / End on a paused Grok-started group): each
 runs a privileged `agentbridge` command (`ActionRunner`), so the bridge asks for Touch ID; arguments come from a fixed
-table (`cliArguments`), never from the snapshot. The live panel also posts its own notifications
+table (`cliArguments`), never from the snapshot. "Open session" brings a session's window forward, from another fixed table (`sessionOpen`). The live panel also posts its own notifications
 (`NeedsNotifier`, UNUserNotificationCenter) for a new request (no buttons; clicking it opens the request in the dropdown)
 and when such a group pauses (the same two buttons). It tells the CLI so with
 `AGENTBRIDGE_PANEL_NOTIFIES=1`, so the bridge skips its osascript banner. The app shows in the Dock and ⌘-Tab only

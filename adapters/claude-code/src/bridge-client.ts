@@ -22,6 +22,8 @@ export interface BridgeClientOptions {
   codex?: { post(text: string, threadId?: string): Promise<void> };
   pluginVersion: string;
   cwd?: string;
+  /** Where the session runs (place.ts). */
+  place?: string | undefined;
   /** Reconnect backoff. The delay only resets after a connection stayed registered for `stableMs`, so a bridge that
    *  closes us right after registering is retried with growing gaps, not every 250 ms forever. */
   backoff?: { initialMs?: number; maxMs?: number; stableMs?: number };
@@ -159,7 +161,7 @@ export class BridgeClient {
       reg = await conn.request('register_session', {
         claude_pid: this.#o.claudePid, tag_nonce: this.#o.tagNonce,
         ...(this.#o.codex ? { host: 'codex' } : { inbox: { socket: inbox!.socket, token: inbox!.token } }),
-        plugin_version: this.#o.pluginVersion, ...(this.#o.cwd ? { cwd: this.#o.cwd } : {}),
+        plugin_version: this.#o.pluginVersion, ...(this.#o.cwd ? { cwd: this.#o.cwd } : {}), ...(this.#o.place ? { place: this.#o.place } : {}),
       }, 5000);
     }
     const r = IPC_METHODS.register_session.result.parse(reg);

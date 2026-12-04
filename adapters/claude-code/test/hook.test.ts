@@ -9,7 +9,7 @@ import { FakeBridge, tempDir } from './helpers.ts';
 import { PLUGIN_VERSION } from '../src/version.ts';
 
 const HOOK_BUNDLE = resolve(dirname(fileURLToPath(import.meta.url)), '..', 'plugin', 'runtime', 'hook.mjs');
-const base = { session_id: 'sess-1', transcript_path: '/tmp/t.jsonl', cwd: '/work/proj' };
+const base = { session_id: '01a235f2-0000-7000-8000-000000000001', transcript_path: '/tmp/t.jsonl', cwd: '/work/proj' };
 
 test('hook constants equal the protocol ones', () => {
   assert.equal(HOOK_IPC_PROTOCOL, IPC_PROTOCOL);
@@ -18,14 +18,14 @@ test('hook constants equal the protocol ones', () => {
 
 test('SessionStart -> start with source, no permission_mode (M0 V3)', () => {
   const p = buildSessionEvent({ ...base, hook_event_name: 'SessionStart', source: 'clear' }, 4242);
-  assert.deepEqual(p, { event: 'start', claude_pid: 4242, session_id: 'sess-1', source: 'clear', transcript_path: '/tmp/t.jsonl', cwd: '/work/proj' });
+  assert.deepEqual(p, { event: 'start', claude_pid: 4242, session_id: '01a235f2-0000-7000-8000-000000000001', source: 'clear', transcript_path: '/tmp/t.jsonl', cwd: '/work/proj' });
   IPC_METHODS.session_event.params.parse(p);
 });
 
 test('UserPromptSubmit / PreToolUse / Stop -> state with permission_mode', () => {
   for (const ev of ['UserPromptSubmit', 'PreToolUse', 'Stop']) {
     const p = buildSessionEvent({ ...base, hook_event_name: ev, permission_mode: 'acceptEdits' }, 7);
-    assert.deepEqual(p, { event: 'state', claude_pid: 7, session_id: 'sess-1', permission_mode: 'acceptEdits', transcript_path: '/tmp/t.jsonl', cwd: '/work/proj' });
+    assert.deepEqual(p, { event: 'state', claude_pid: 7, session_id: '01a235f2-0000-7000-8000-000000000001', permission_mode: 'acceptEdits', transcript_path: '/tmp/t.jsonl', cwd: '/work/proj' });
     IPC_METHODS.session_event.params.parse(p);
   }
 });
@@ -57,7 +57,7 @@ test('runHook sends hello then session_event to the bridge and prints nothing', 
   assert.equal(out, '');
   assert.deepEqual(bridge.received.map((r) => r.method), ['hello', 'session_event']);
   assert.deepEqual(bridge.received[0]!.params, { protocol: 1, client: 'hook', client_version: PLUGIN_VERSION });
-  assert.deepEqual(bridge.received[1]!.params, { event: 'state', claude_pid: 999, session_id: 'sess-1', permission_mode: 'default', transcript_path: '/tmp/t.jsonl', cwd: '/work/proj' });
+  assert.deepEqual(bridge.received[1]!.params, { event: 'state', claude_pid: 999, session_id: '01a235f2-0000-7000-8000-000000000001', permission_mode: 'default', transcript_path: '/tmp/t.jsonl', cwd: '/work/proj' });
 });
 
 test('runHook: bridge errors never surface', async (t) => {
@@ -177,7 +177,7 @@ test('SessionStart does not auto-start the bridge while agentbridge init holds a
     assert.equal(setupInProgress(env), true);
     assert.equal(setupInProgress(env, Date.now(), () => false), false); // dead pid → stale
     let started = 0;
-    const out = await runHook(JSON.stringify({ hook_event_name: 'SessionStart', session_id: 's1', source: 'startup', cwd: '/tmp', transcript_path: '/tmp/t.jsonl' }), {
+    const out = await runHook(JSON.stringify({ hook_event_name: 'SessionStart', session_id: '01a235f2-0000-7000-8000-000000000001', source: 'startup', cwd: '/tmp', transcript_path: '/tmp/t.jsonl' }), {
       env, ppid: 4242, eventTimeoutMs: 50, findCli: () => '/usr/local/bin/agentbridge', startBridge: () => { started++; return true; },
     });
     assert.equal(started, 0);

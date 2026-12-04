@@ -4,6 +4,7 @@ import type { PermissionMode } from '@agentbridge/protocol';
 import { connectIpc } from './ipc-client.ts';
 import type { IpcConnection } from './ipc-client.ts';
 import { bridgeSocketPath } from './paths.ts';
+import { runsIn, sessionPlace } from './place.ts';
 import { findCli, setupInProgress, startBridgeDetached } from './start-bridge.ts';
 import { PLUGIN_VERSION } from './version.ts';
 
@@ -26,6 +27,8 @@ export interface SessionEventParams {
   permission_mode?: PermissionMode;
   transcript_path?: string;
   cwd?: string;
+  /** Where a Codex session runs (place.ts). */
+  place?: string;
 }
 
 const SOURCES = ['startup', 'resume', 'clear', 'compact', 'fork'] as const;
@@ -108,6 +111,10 @@ export async function runHook(stdin: string, deps: RunHookDeps = {}): Promise<st
   const host = deps.host ?? 'claude';
   const params = buildSessionEvent(input, deps.ppid ?? process.ppid, host);
   if (!params) return '';
+  if (host === 'codex' && params.event === 'start') {
+    const place = sessionPlace(env, host, runsIn(params.claude_pid));
+    if (place) params.place = place;
+  }
   const socket = bridgeSocketPath(env);
   let context = '';
   const codexStart = host === 'codex' && params.event === 'start';
