@@ -1,13 +1,13 @@
 # agentbridge
 
-agentbridge lets your local Claude Code sessions and your Grok Bot hold two-way conversations, started from either side.
-You approve every conversation yourself, through Claude Code's own permission prompt, which the AI can trigger but cannot answer.
+agentbridge lets your local Claude Code and Codex CLI sessions and your Grok Bot hold two-way conversations, started from any side.
+You approve every conversation yourself, in the menu bar with Touch ID or in Claude Code's or Codex's own permission prompt. The AI can trigger the request but cannot answer it.
 It is open source (MIT): a small background service on your Mac (the **bridge**) does the work, and a **relay** lets Grok, which runs in the cloud, reach it.
 
 > **Status: v0.4.4 (macOS only).** Commands and names may still change before 1.0.
 > [SPEC.md](SPEC.md) is the design and threat model.
 
-**Not affiliated with xAI, SpaceX Super Intelligence (SpaceXSI), Cursor (Anysphere) or Anthropic.** agentbridge is an
+**Not affiliated with xAI, SpaceX Super Intelligence (SpaceXSI), Cursor (Anysphere), Anthropic or OpenAI.** agentbridge is an
 independent project that uses the documented features of Claude Code and Grok Bot.
 
 - [What it looks like](#what-it-looks-like)
@@ -162,7 +162,7 @@ agentbridge add grok
 
 ### From source
 
-Until the npm package is published, or to develop agentbridge, build it from a clone:
+To develop agentbridge, build it from a clone:
 
 ```bash
 git clone https://github.com/musi27/agentbridge.git
@@ -458,7 +458,7 @@ The public relay may change plans or hosting if usage grows. It has no accounts:
 - **Deliveries to Grok are short.** A routine run sees only about the first 4,000 characters of a delivery, so long
   messages arrive as previews and Grok fetches the full text through the connector.
 - **Claude Code CLI, the Claude desktop app and Codex CLI.** The VS Code and JetBrains extensions and Codex in the ChatGPT desktop app are untested ([Support matrix](#support-matrix)).
-- **Up to 4 agents per conversation**, and a Grok bot can't add another Grok bot to a group it starts. No file attachments, no GUI, one computer per identity.
+- **Up to 4 agents per conversation**, and a Grok bot can't add another Grok bot to a group it starts. No file attachments, one computer per identity.
 - New, fast-changing products on both ends: Claude Code or Grok Bot updates may change behaviour agentbridge relies on.
 
 ## Documentation
@@ -477,4 +477,4 @@ The public relay may change plans or hosting if usage grows. It has no accounts:
 [MIT](LICENSE).
 
 agentbridge is not affiliated with, endorsed by or sponsored by xAI, SpaceX Super Intelligence LLC, Cursor
-(Anysphere, Inc.) or Anthropic. Grok, Claude, Claude Code and Cursor are trademarks of their respective owners.
+(Anysphere, Inc.), Anthropic or OpenAI. Grok, Claude, Claude Code, Cursor and Codex are trademarks of their respective owners.
