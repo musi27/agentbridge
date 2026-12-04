@@ -8,6 +8,8 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { FakeClock, systemClock } from '../src/clock.ts';
 import { runDemo, type DemoIo } from '../src/cli/demo.ts';
+import { openDemoWindow, type DemoWindow } from '../src/cli/demo-window.ts';
+import { notRunning, type StatusSnapshot } from '../src/cli/status-json.ts';
 import { main, needsMac } from '../src/cli/main.ts';
 
 /** A home with existing agentbridge data, and an empty temp folder: everything the demo could touch by default. */
@@ -90,6 +92,68 @@ test('demo: Ctrl-C at the prompt and between messages cleans up', async (t) => {
 test('demo: an error cleans up too', async (t) => {
   const r = await run(t, { ask: async () => { throw new Error('boom'); } });
   assert.equal(r.error?.message, 'boom');
+});
+
+/** A window that records what it is shown. */
+function fakeWindow(answer?: boolean): { seen: StatusSnapshot[]; shut: () => void; open: NonNullable<DemoIo['openWindow']> } {
+  const seen: StatusSnapshot[] = []; let isOpen = true;
+  let shut!: () => void; const closed = new Promise<void>((r) => { shut = () => { isOpen = false; r(); }; });
+  const w: DemoWindow = { update: (s) => { seen.push(s); }, answer: answer === undefined ? new Promise(() => {}) : Promise.resolve(answer), closed, isOpen: () => isOpen, close: async () => shut() };
+  return { seen, shut, open: async (first) => { seen.push(first); return w; } };
+}
+/** A terminal nobody types in: the question ends only when the demo withdraws it. */
+const silent: DemoIo['ask'] = (q, signal) => new Promise((resolve, reject) => {
+  if (q.includes('Return')) resolve(''); else signal.addEventListener('abort', () => reject(signal.reason as Error));
+});
+
+test('demo: Approve in the window starts the conversation, and the window follows it', async (t) => {
+  const w = fakeWindow(true);
+  const r = await run(t, { openWindow: w.open, ask: silent });
+  assert.equal(r.error, null); assert.equal(r.code, 0);
+  assert.match(r.out, /Approved in the window\./); assert.match(r.out, /Conversation ended\./);
+  assert.deepEqual(r.asked, ['Allow this conversation? [y/N] ', '\nPress Return to close the window. ']);
+  const need = w.seen[0]!.needs_you[0]!;
+  assert.ok(need.type === 'approval' && need.kind === 'start'); assert.deepEqual(need.actions, ['approve', 'decline']);
+  // one yes answers both prompts: the window never asks again
+  assert.deepEqual(w.seen.slice(1).map((s) => [s.needs_you.length, s.conversations[0]?.state, s.conversations[0]?.turns.used]), [[0, 'active', 1], [0, 'active', 2], [0, 'active', 3], [0, 'active', 4], [0, 'ended', 4]]);
+  assert.ok(w.seen.every((s) => !JSON.stringify(s).includes('19.99')), 'no message text');
+});
+
+test('demo: Decline in the window, a typed yes, a closed window and no window', async (t) => {
+  await t.test('decline', async (t2) => {
+    const r = await run(t2, { openWindow: fakeWindow(false).open, ask: silent });
+    assert.equal(r.code, 0); assert.match(r.out, /Declined in the window\./); assert.match(r.out, /No message was sent/); assert.equal(r.asked.length, 1);
+  });
+  await t.test('typed yes', async (t2) => {
+    const r = await run(t2, { openWindow: fakeWindow().open });
+    assert.equal(r.code, 0); assert.match(r.out, /Conversation ended\./); assert.equal(r.asked.length, 2);
+  });
+  await t.test('closed early: the terminal goes on', async (t2) => {
+    const w = fakeWindow();
+    const r = await run(t2, { openWindow: w.open, ask: async () => { w.shut(); return 'y'; } });
+    assert.equal(r.code, 0); assert.match(r.out, /Conversation ended\./); assert.equal(r.asked.length, 1);
+  });
+  await t.test("can't open", async (t2) => {
+    const r = await run(t2, { openWindow: async () => null });
+    assert.equal(r.code, 0); assert.doesNotMatch(r.out, /window/); assert.equal(r.asked.length, 1);
+  });
+});
+
+test('demo window: the helper process', async (t) => {
+  const snap = notRunning('x', { cliVersion: '0', nowMs: 0 }); const never = new AbortController().signal;
+  const helper = (code: string): [string, ...string[]] => [process.execPath, '-e', code];
+  await t.test('ready, a click, and it ends when the demo closes it', async () => {
+    const w = await openDemoWindow(helper(`process.stdin.once('data', () => console.log('ready\\napprove ab-1')).on('end', () => process.exit(0))`), snap, never);
+    assert.ok(w); assert.equal(await w.answer, true); assert.equal(w.isOpen(), true);
+    await w.close(); assert.equal(w.isOpen(), false); w.update(snap);
+  });
+  await t.test('missing, crashing, too slow or interrupted: no window', async () => {
+    assert.equal(await openDemoWindow(['/nonexistent/AgentBridge'], snap, never), null);
+    assert.equal(await openDemoWindow(helper('process.exit(1)'), snap, never), null);
+    const hang = helper(`process.stdin.on('end', () => process.exit(0)).resume()`);
+    assert.equal(await openDemoWindow(hang, snap, never, 300), null);
+    assert.equal(await openDemoWindow(hang, snap, AbortSignal.timeout(300)), null);
+  });
 });
 
 test('demo: without a terminal it says so and starts nothing', (t) => {

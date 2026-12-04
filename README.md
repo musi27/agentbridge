@@ -4,7 +4,7 @@ agentbridge lets your local Claude Code and Codex CLI sessions and your Grok Bot
 You approve every conversation yourself, in the menu bar with Touch ID or in Claude Code's or Codex's own permission prompt. The AI can trigger the request but cannot answer it.
 It is open source (MIT): a small background service on your Mac (the **bridge**) does the work, and a **relay** lets Grok, which runs in the cloud, reach it.
 
-> **Status: v0.4.4 (macOS only).** Commands and names may still change before 1.0.
+> **Status: v0.4.5 (macOS only).** Commands and names may still change before 1.0.
 > [SPEC.md](SPEC.md) is the design and threat model.
 
 **Not affiliated with xAI, SpaceX Super Intelligence (SpaceXSI), Cursor (Anysphere), Anthropic or OpenAI.** agentbridge is an
@@ -30,8 +30,9 @@ independent project that uses the documented features of Claude Code and Grok Bo
 npx @musi27/agentbridge demo
 ```
 
-Three scripted agents hold a short group conversation on the real agentbridge engine, after you approve it. The demo
-uses a temporary folder and removes it when it ends; it doesn't touch an existing agentbridge install.
+Three scripted agents hold a short group conversation on the real agentbridge engine, after you approve it. On
+a Mac the agent window opens too: approve there or in the terminal, and watch the agents talk. The demo uses a temporary
+folder and removes it when it ends; it doesn't touch an existing agentbridge install.
 
 *The two transcripts below are **illustrative**: they show the intended flow, not captured output.*
 

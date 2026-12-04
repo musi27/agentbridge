@@ -12,6 +12,7 @@
 // Usage:
 //   AgentBridge panel [--home <dir>] -- <node> [node args…] <cli entry>   menu-bar app (what the LaunchAgent runs)
 //   AgentBridge panel --snapshot-file <path> [--open-window]             menu-bar app showing one saved snapshot (design checks)
+//   AgentBridge panel --demo                                             `agentbridge demo`'s window (runDemoWindow)
 //   AgentBridge panel --print-model [--now <iso>] [--filter <text>]      no UI: snapshot on stdin → view model JSON on stdout
 //   AgentBridge panel --print-model --graph [graph options]              no UI: the graph window's layout as JSON
 //   AgentBridge panel --render-png <out.png> --snapshot-file <f> [--window …]   draw the dropdown or the window off-screen
@@ -94,6 +95,15 @@ final class PanelStore: ObservableObject {
     }
     spawn()
     watchdog = Timer.scheduledTimer(withTimeInterval: 5, repeats: true) { [weak self] _ in self?.checkQuiet() }
+  }
+
+  /// The demo window's data: the same JSON lines, on stdin instead of from a child. `onEnd`: the demo closed it or died.
+  func readInput(onEnd: @escaping () -> Void) {
+    FileHandle.standardInput.readabilityHandler = { [weak self] h in
+      let d = h.availableData
+      if d.isEmpty { h.readabilityHandler = nil; DispatchQueue.main.async(execute: onEnd); return }
+      DispatchQueue.main.async { self?.receive(d) }
+    }
   }
 
   func stop() {
@@ -224,6 +234,9 @@ final class ActionRunner: ObservableObject {
     onFailure()
   }
 
+  /// The demo window: buttons go to the demo, which answers for its scripted agents; no command runs.
+  var demo: ((NeedAction) -> Void)?
+
   /// Another app came to the front.
   var onOpened: () -> Void = {}
 
@@ -261,6 +274,7 @@ final class ActionRunner: ObservableObject {
 
   func run(_ a: NeedAction) {
     guard !isBusy(a.target) else { return }
+    if let demo { demo(a); return }
     guard !command.isEmpty else { fail(a, "This panel wasn't started by agentbridge: run agentbridge \(a.verb) \(a.target)"); return }
     guard let args = cliArguments(a) else { fail(a, "Unknown action."); return }
     running.insert(a.id); failures.removeAll { $0.id == a.id }
@@ -798,7 +812,7 @@ struct NeedActionsView: View {
     VStack(alignment: .leading, spacing: 3) {
       HStack(spacing: 6) {
         ForEach(Array(actions.enumerated()), id: \.element.id) { i, a in
-          let b = Button(a.label) { runner.run(a) }.controlSize(.small).help(a.help).disabled(runner.isBusy(a.target))
+          let b = Button(a.label) { runner.run(a) }.controlSize(.small).help(runner.demo == nil ? a.help : "Answers for the demo's scripted agents.").disabled(runner.isBusy(a.target))
           if i == 0 && a.verb != "decline" { b.buttonStyle(.borderedProminent).tint(.abNeed) } else { b }
         }
         if let o = row.open { OpenSessionButton(open: o, row: row, runner: runner) }
@@ -1136,7 +1150,7 @@ func singleInstance() -> Bool {
 
 /// `panel --render-png <out.png> --snapshot-file <f> [--tab agents|conversations] [--dark] [--notifications-off] [--failure]`: draws the dropdown off-screen
 /// into a PNG (design checks and PR screenshots; needs no Screen Recording permission). Never shown, no status item.
-/// `--window [graph options] [--select edge:<id>|conv:<id>|node:<id>|need:<id>] [--size <w>x<h>] [--appearance light|dark]` draws the
+/// `--window [graph options] [--select edge:<id>|conv:<id>|node:<id>|need:<id>] [--size <w>x<h>] [--appearance light|dark] [--demo]` draws the
 /// graph window instead
 /// (graph options as for `--print-model --graph`; nothing is written to the app's preferences).
 func renderPNG(_ args: [String]) -> Never {
@@ -1186,7 +1200,7 @@ func renderPNG(_ args: [String]) -> Never {
     let ui = GraphUI()
     // --zoom 0.5 | 1.8: the bubbles at that zoom (1 = fit), to check the dots and cards levels off-screen
     if let z = args.firstIndex(of: "--zoom").flatMap({ $0 + 1 < args.count ? Double(args[$0 + 1]) : nil }) { ui.zoom = z }
-    view = NSHostingView(rootView: GraphWindowView(store: store, ui: ui, defaults: defaults, options: o, selection: sel)
+    view = NSHostingView(rootView: GraphWindowView(store: store, ui: ui, defaults: defaults, options: o, selection: sel, demo: args.contains("--demo"))
       .environment(\.needActions, store.actions)
       .frame(width: size.width, height: size.height).background(Color(nsColor: .windowBackgroundColor)))
   } else {
@@ -1210,6 +1224,7 @@ func renderPNG(_ args: [String]) -> Never {
 func runPanel(_ args: [String]) -> Never {
   if args.first == "--print-model" { printModel(Array(args.dropFirst())) }
   if args.contains("--render-png") { renderPNG(args) }
+  if args == ["--demo"] { runDemoWindow() }
   let config = parsePanelArgs(args)
   if config.snapshotFile == nil && !singleInstance() {
     FileHandle.standardError.write(Data("AgentBridge panel: already running\n".utf8)); exit(0)
@@ -1226,5 +1241,61 @@ func runPanel(_ args: [String]) -> Never {
   app.delegate = delegate
   app.setActivationPolicy(.accessory)
   withExtendedLifetime((delegate, term)) { app.run() }
+  exit(0)
+}
+
+// MARK: demo window (`agentbridge demo`)
+
+/// Only the graph window, next to the person's own panel and apart from it: no single-instance lock, menu-bar icon,
+/// notifications or child process, and its settings are its own and removed at the end. The demo writes status lines to
+/// stdin and reads stdout: `ready` once the window is up, then `<verb> <id>` per button. The window quits when it is
+/// closed, and when stdin ends (so also when the demo is killed).
+final class DemoAppDelegate: NSObject, NSApplicationDelegate {
+  static let folder = FileManager.default.temporaryDirectory.appendingPathComponent("agentbridge-demo-window-\(getpid())")
+  let store = PanelStore(config: PanelConfig())
+  let defaults = UserDefaults(suiteName: DemoAppDelegate.folder.appendingPathComponent("settings").path) ?? .standard
+  lazy var graph = GraphWindowController(store: store, defaults: defaults, demo: true)
+  private var sub: AnyCancellable?
+  private var shown = false
+  private var followed = GraphSelection.none
+
+  func applicationDidFinishLaunching(_ n: Notification) {
+    try? FileManager.default.createDirectory(at: Self.folder, withIntermediateDirectories: true)
+    defaults.register(defaults: ["agentPanel.groupBy": "app"])
+    // closed groups: one chip per app, with the conversation between them
+    graph.ui.expanded = ["app": [], "project": []]
+    store.actions.demo = { [weak self] a in self?.say("\(a.verb) \(a.target)") }
+    sub = store.$model.receive(on: RunLoop.main).sink { [weak self] m in self?.follow(m) }
+    store.readInput { NSApp.terminate(nil) }
+  }
+
+  func applicationWillTerminate(_ n: Notification) { clean() }
+
+  /// Its settings live in a temporary folder: macOS would keep a file in ~/Library/Preferences even for a cleared domain.
+  private func clean() { try? FileManager.default.removeItem(at: Self.folder) }
+
+  private func say(_ line: String) { try? FileHandle.standardOutput.write(contentsOf: Data((line + "\n").utf8)) }
+
+  /// The side pane shows the request, then its conversation; what the person picks in between stays picked.
+  private func follow(_ m: PanelModel) {
+    guard m.status == "ok" else { return }
+    let request = GraphSelection.needs(m)
+    var next = followed
+    if request != .none { next = request }
+    else if let c = m.live.first { next = .conversation(c.id, from: nil) }
+    else if case .need = followed { next = .none }
+    if next != followed { followed = next; graph.ui.selection = next }
+    if !shown { shown = true; graph.show(); say("ready") }
+  }
+}
+
+func runDemoWindow() -> Never {
+  // Ctrl-C in the terminal reaches this process too: the demo closes stdin then, which ends it cleanly
+  for s in [SIGPIPE, SIGINT, SIGHUP] { signal(s, SIG_IGN) }
+  let app = NSApplication.shared
+  let delegate = DemoAppDelegate()
+  app.delegate = delegate
+  app.setActivationPolicy(.accessory)
+  withExtendedLifetime(delegate) { app.run() }
   exit(0)
 }

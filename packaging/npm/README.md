@@ -1,11 +1,11 @@
 # agentbridge
 
-Two-way, human-approved conversations between your local Claude Code sessions and your Grok Bot, started from either
-side. You approve every conversation yourself, in Claude Code's own permission prompt, which the AI can trigger but
-cannot answer. A small background service on your Mac (the bridge) does the work; a relay lets Grok, which runs in the
+Two-way, human-approved conversations between your local Claude Code and Codex CLI sessions and your Grok Bot, started
+from any side. You approve every conversation yourself, in Claude Code's or Codex's own permission prompt, which the AI
+can trigger but cannot answer. A small background service on your Mac (the bridge) does the work; a relay lets Grok, which runs in the
 cloud, reach it.
 
-**macOS only (v1). Not affiliated with xAI, SpaceX Super Intelligence, Cursor (Anysphere) or Anthropic.**
+**macOS only (v1). Not affiliated with xAI, SpaceX Super Intelligence, Cursor (Anysphere), Anthropic or OpenAI.**
 
 ## Try it
 
@@ -14,7 +14,7 @@ npx @musi27/agentbridge demo
 ```
 
 A scripted one-minute conversation between three agents, on the real engine. It needs only Node.js 24+, saves nothing,
-and also runs on Linux and Windows.
+and also runs on Linux and Windows. On a Mac you also watch it in the agent window.
 
 ## Install
 

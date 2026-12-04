@@ -91,9 +91,11 @@ struct GraphWindowView: View {
   let defaults: UserDefaults
   /// The toolbar lives in the window's title bar as toolbar items (false for off-screen renders: drawn inline).
   let inTitleBar: Bool
+  /// `agentbridge demo`: says so above the graph.
+  let demo: Bool
 
-  init(store: PanelStore, ui: GraphUI, defaults: UserDefaults = .standard, options: GraphOptions? = nil, selection: GraphSelection? = nil, inTitleBar: Bool = false) {
-    self.store = store; self.ui = ui; self.defaults = defaults; self.inTitleBar = inTitleBar
+  init(store: PanelStore, ui: GraphUI, defaults: UserDefaults = .standard, options: GraphOptions? = nil, selection: GraphSelection? = nil, inTitleBar: Bool = false, demo: Bool = false) {
+    self.store = store; self.ui = ui; self.defaults = defaults; self.inTitleBar = inTitleBar; self.demo = demo
     _groupBy = AppStorage(wrappedValue: "project", "agentPanel.groupBy", store: defaults)
     _layoutPick = AppStorage(wrappedValue: "bubbles", "agentPanel.windowLayout", store: defaults)
     _appearance = AppStorage(wrappedValue: "system", "agentPanel.windowAppearance", store: defaults)
@@ -142,6 +144,11 @@ struct GraphWindowView: View {
         .background(GraphPalette.chrome, ignoresSafeAreaEdges: [])
       }
       Divider()
+      if demo {
+        Text("Demo: scripted agents, nothing is saved").font(.system(size: 11.5, weight: .medium)).foregroundColor(.abTalk)
+          .frame(maxWidth: .infinity).frame(height: 26).background(Color.abTalk.opacity(0.12))
+        Divider()
+      }
       if m.status == "ok" {
         HStack(spacing: 0) {
           canvas(graph)
@@ -1716,8 +1723,11 @@ struct SeqRow: View {
 final class GraphWindowController: NSObject, NSWindowDelegate {
   let store: PanelStore
   let ui = GraphUI()
+  let defaults: UserDefaults
+  /// `agentbridge demo`'s window: named so, remembers nothing, and the app quits with it.
+  let demo: Bool
   private var window: NSWindow?
-  init(store: PanelStore) { self.store = store }
+  init(store: PanelStore, defaults: UserDefaults = .standard, demo: Bool = false) { self.store = store; self.defaults = defaults; self.demo = demo }
   /// On screen and not covered.
   var isVisible: Bool { window?.occlusionState.contains(.visible) == true && window?.isVisible == true }
 
@@ -1726,7 +1736,7 @@ final class GraphWindowController: NSObject, NSWindowDelegate {
     if window == nil {
       let w = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1180, height: 640), styleMask: [.titled, .closable, .miniaturizable, .resizable],
                        backing: .buffered, defer: false)
-      w.title = "AgentBridge"
+      w.title = demo ? "AgentBridge demo" : "AgentBridge"
       w.isReleasedWhenClosed = false
       w.titleVisibility = .hidden
       // an empty unified toolbar only makes the title bar taller; the controls are the accessories below
@@ -1736,7 +1746,7 @@ final class GraphWindowController: NSObject, NSWindowDelegate {
       // transparent title bar gets none, and NSToolbar items would get macOS 26's glass capsules)
       for (part, attr) in [(GraphToolbar.Part.left, NSLayoutConstraint.Attribute.leading), (.right, .trailing)] {
         let acc = NSTitlebarAccessoryViewController()
-        let host = NSHostingView(rootView: GraphToolbar(store: store, ui: ui, defaults: .standard, part: part)
+        let host = NSHostingView(rootView: GraphToolbar(store: store, ui: ui, defaults: defaults, part: part)
           .padding(.horizontal, part == .left ? 10 : 12).frame(height: 40))
         host.frame.size = host.fittingSize
         acc.view = host
@@ -1745,10 +1755,10 @@ final class GraphWindowController: NSObject, NSWindowDelegate {
       }
       w.titlebarAppearsTransparent = true            // the title bar shows the window colour below,
       w.backgroundColor = GraphPalette.chromeNS       // the palette's cool grey instead of the warm system one
-      w.contentViewController = NSHostingController(rootView: GraphWindowView(store: store, ui: ui, inTitleBar: true).environment(\.needActions, store.actions))
+      w.contentViewController = NSHostingController(rootView: GraphWindowView(store: store, ui: ui, defaults: defaults, inTitleBar: true, demo: demo).environment(\.needActions, store.actions))
       w.setContentSize(NSSize(width: 1180, height: 640))
       w.center()
-      w.setFrameAutosaveName("AgentBridgeGraphWindow")
+      if demo { w.isRestorable = false } else { w.setFrameAutosaveName("AgentBridgeGraphWindow") }
       w.delegate = self
       window = w
     }
@@ -1768,6 +1778,7 @@ final class GraphWindowController: NSObject, NSWindowDelegate {
 
   func windowWillClose(_ notification: Notification) {
     NSApp.setActivationPolicy(.accessory)
+    if demo { NSApp.terminate(nil) }
   }
 
   /// A Dock-visible app needs a menu bar: Close, Hide, Quit, and Edit so the filter field takes ⌘C / ⌘V.
@@ -1776,7 +1787,7 @@ final class GraphWindowController: NSObject, NSWindowDelegate {
   @objc private func zoomFit() { withAnimation(.easeOut(duration: 0.15)) { ui.resetView() } }
   /// Puts the current grouping's chips back where the layout puts them.
   @objc private func resetLayout() {
-    let d = UserDefaults.standard
+    let d = defaults
     let groupBy = d.string(forKey: "agentPanel.groupBy") ?? "project"
     d.set(resetChipSpots(d.string(forKey: chipSpotsKey) ?? "{}", groupBy: groupBy), forKey: chipSpotsKey)
   }

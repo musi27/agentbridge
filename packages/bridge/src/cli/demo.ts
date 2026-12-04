@@ -1,6 +1,7 @@
 // `agentbridge demo`: a scripted group conversation on the real engine, so anyone can see agentbridge work without
 // agents, accounts or setup. Everything lives in a temporary folder that is removed afterwards. It must never touch
-// ~/.agentbridge, LaunchAgents, the keychain, a running bridge or the relay: no resolvePaths, no IPC, no presence helper.
+// ~/.agentbridge, LaunchAgents, the keychain, a running bridge or the relay: no resolvePaths, no IPC, no presence check.
+// On a Mac the agent window shows the same conversation (demo-window.ts); without it the terminal does everything.
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -13,12 +14,19 @@ import { Store } from '../db/store.ts';
 import { MemorySecretStore, PolicyStore } from '../policy/integrity.ts';
 import { applySetting } from '../policy/policy.ts';
 import { Engine, isEngineError, type Caller } from '../core/engine.ts';
+import { handleCli } from '../ipc/cli-methods.ts';
+import { BRIDGE_VERSION } from '../version.ts';
+import type { WatchStatus } from './panel.ts';
+import { buildStatusJson, type StatusSnapshot } from './status-json.ts';
+import { openDemoWindow, type DemoWindow } from './demo-window.ts';
 
 export interface DemoIo {
   print(line: string): void;
   /** One typed line; '' when the input closes. Rejects when `signal` aborts. */
   ask(question: string, signal: AbortSignal): Promise<string>;
   signal: AbortSignal;
+  /** Opens the agent window; null (or absent) when there is none, and the terminal is enough. */
+  openWindow?(first: StatusSnapshot, signal: AbortSignal): Promise<DemoWindow | null>;
   /** Reading time between messages. */
   pauseMs: number;
   platform: NodeJS.Platform;
@@ -77,6 +85,21 @@ function ok(r: ToolResult): ToolResult {
   return r;
 }
 
+/** The answer, from the terminal or the window's buttons, whichever comes first. */
+async function allowed(io: DemoIo, window: DemoWindow | null): Promise<boolean> {
+  const question = 'Allow this conversation? [y/N] ';
+  const isYes = (a: string): boolean => /^y(es)?$/i.test(a.trim());
+  if (!window) { const a = await io.ask(question, io.signal); io.print(''); return isYes(a); }
+  const clicked = new AbortController();
+  const typed = io.ask(question, AbortSignal.any([io.signal, clicked.signal]));
+  try {
+    const a = await Promise.race([typed, window.answer]);
+    if (typeof a === 'string') { io.print(''); return isYes(a); }
+    io.print(`${a ? 'Approved' : 'Declined'} in the window.\n`); // ends the question's line
+    return a;
+  } finally { clicked.abort(); typed.catch(() => {}); }
+}
+
 async function converse(dir: string, io: DemoIo): Promise<void> {
   const db = openDatabase(join(dir, 'demo.db'));
   const store = new Store(db);
@@ -86,6 +109,15 @@ async function converse(dir: string, io: DemoIo): Promise<void> {
     store, policy, clock: io.clock, adapters: { grok: grokBox }, registerWaitMs: 0,
     notifier: { notify: async () => {} }, presence: { check: async () => ({ ok: false, code: 'unavailable' }) },
   });
+  let window: DemoWindow | null = null;
+  /** What `agentbridge status --json` would print for this engine. */
+  const status = async (): Promise<StatusSnapshot> => {
+    const r = await handleCli({ engine }, 'cli.status', { watch: true });
+    if (r.error) throw new Error(r.error.message);
+    const s = buildStatusJson(r.result as WatchStatus, { cliVersion: BRIDGE_VERSION, nowMs: io.clock.now() });
+    // messages held until the bot has answered the one before need nobody here
+    return { ...s, needs_you: s.needs_you.filter((n) => n.type === 'approval') };
+  };
   try {
     await engine.start();
     // someone may leave the question open: approvals in this engine last the longest the policy allows, not 10 minutes
@@ -98,9 +130,10 @@ async function converse(dir: string, io: DemoIo): Promise<void> {
     const start = ok(await engine.callTool(claude, 'tool.bridge_start_conversation', { peers: [codex.address, `grok:${bot.name}`], topic: TOPIC, first_message: FIRST }));
     const facts = start.approval as ApprovalFacts;
     io.print(`${claude.address} wants to start a group with\n${facts.peer.replace(', ', ' and ')}\n\n  topic       ${facts.topic}\n  turn limit  ${facts.turn_limit}, shared\n`);
-    const answer = await io.ask('Allow this conversation? [y/N] ', io.signal);
-    io.print('');
-    if (!/^y(es)?$/i.test(answer.trim())) { io.print(`Declined. No message was sent.\n\n${closing(false, io.platform)}`); return; }
+    window = await io.openWindow?.(await status(), io.signal) ?? null;
+    io.signal.throwIfAborted();
+    if (window) io.print('Click Approve in the AgentBridge window, or answer here.');
+    if (!await allowed(io, window)) { io.print(`Declined. No message was sent.\n\n${closing(false, io.platform)}`); return; }
 
     // the one yes answers both prompts: Claude Code's (start) and Codex's (accept)
     const id = ok(await engine.callTool(claude, 'tool.bridge_confirm', facts)).conversation_id!;
@@ -112,6 +145,7 @@ async function converse(dir: string, io: DemoIo): Promise<void> {
     const show = async (): Promise<void> => {
       const m = store.messages(id).at(-1)!; const from = store.participant(m.from_id!)!;
       io.print(`${from.agent}:${from.name}  ${m.turn}/${facts.turn_limit}\n${m.body.replace(/^/gm, '  ')}\n`);
+      window?.update(await status());
       await sleep(io.pauseMs, undefined, { signal: io.signal });
     };
     await show();
@@ -120,8 +154,14 @@ async function converse(dir: string, io: DemoIo): Promise<void> {
       await show();
     }
     ok(await engine.callTool(claude, 'tool.bridge_end_conversation', { conversation_id: id }));
+    window?.update(await status());
     io.print(`Conversation ended.\n\n${closing(true, io.platform)}`);
-  } finally { engine.stop(); await engine.pipeline.idle(); db.close(); }
+    if (window?.isOpen()) {
+      const done = new AbortController();
+      const typed = io.ask('\nPress Return to close the window. ', AbortSignal.any([io.signal, done.signal]));
+      try { if (await Promise.race([typed, window.closed]) === undefined) io.print(''); } finally { done.abort(); typed.catch(() => {}); }
+    }
+  } finally { await window?.close(); engine.stop(); await engine.pipeline.idle(); db.close(); }
 }
 
 /** Runs the demo. Exit code: 0 (also when declined), 130 when interrupted. Throws on errors; the folder is removed either way. */
@@ -163,6 +203,12 @@ export async function demoCommand(print: (s: string) => void, printErr: (s: stri
   // A closed terminal window also fails reads and writes: stop and clean up instead of crashing on them. (stderr too:
   // Node opens it on first use, and that blocks forever once the terminal is gone.)
   for (const s of [process.stdin, process.stdout, process.stderr]) s.on('error', onSignal);
-  try { return await runDemo({ print, ask: askTerminal, signal: stop.signal, pauseMs: 2500, platform: process.platform, clock: systemClock }); }
+  // over SSH a window would open on the other Mac's screen
+  const windowed = process.platform === 'darwin' && !process.env['SSH_CONNECTION'];
+  const openWindow: DemoIo['openWindow'] = async (first, signal) => {
+    const { DEFAULT_HELPER_PATH } = await import('@agentbridge/presence');
+    return openDemoWindow([DEFAULT_HELPER_PATH, 'panel', '--demo'], first, signal);
+  };
+  try { return await runDemo({ print, ask: askTerminal, signal: stop.signal, pauseMs: 2500, platform: process.platform, clock: systemClock, ...(windowed ? { openWindow } : {}) }); }
   finally { for (const s of signals) process.off(s, onSignal); }
 }

@@ -66,10 +66,11 @@ export function verifyTarball(tgz: string): VerifyResult {
     }
 
     // `agentbridge demo` in a real terminal (expect), answering its one question; it must leave the home and temp folder empty
+    // (SSH_CONNECTION: as over SSH, in the terminal only, so packing opens no window)
     if (process.platform === 'darwin') {
       const dh = join(home, 'demo'); const dt = join(home, 'tmp'); mkdirSync(dh); mkdirSync(dt);
       const demo = spawnSync('/usr/bin/expect', ['-c', `set timeout 60; spawn ${bin} demo; expect "y/N] " {send "y\\r"}; expect eof; exit [lindex [wait] 3]`],
-        { encoding: 'utf8', timeout: 90_000, env: { ...env, HOME: dh, TMPDIR: dt, AGENTBRIDGE_HOME: join(dh, 'ab') } });
+        { encoding: 'utf8', timeout: 90_000, env: { ...env, HOME: dh, TMPDIR: dt, AGENTBRIDGE_HOME: join(dh, 'ab'), SSH_CONNECTION: '1' } });
       const left = [...readdirSync(dh), ...readdirSync(dt)];
       add('demo', demo.status === 0 && /Conversation ended/.test(demo.stdout) && !/warning/i.test(demo.stdout) && left.length === 0, `agentbridge demo exit ${demo.status}, left behind: ${left.join(', ') || 'nothing'}`);
     }
