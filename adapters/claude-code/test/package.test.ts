@@ -26,9 +26,12 @@ test('plugin.json declares the MCP server inline (no .mcp.json anywhere a user m
   assert.equal(TOOL_NAME_PREFIX, 'mcp__plugin_agentbridge_agentbridge__');
 });
 
-test('hooks.json: top-level hooks wrapper, the five events, PreToolUse limited to our tools', () => {
+test('hooks.json: top-level hooks wrapper, the six events, PreToolUse limited to our tools, PermissionRequest to every other tool', () => {
   const h = json(join(plugin, 'hooks', 'hooks.json'));
-  assert.deepEqual(Object.keys(h.hooks).sort(), ['PreToolUse', 'SessionEnd', 'SessionStart', 'Stop', 'UserPromptSubmit']);
+  assert.deepEqual(Object.keys(h.hooks).sort(), ['PermissionRequest', 'PreToolUse', 'SessionEnd', 'SessionStart', 'Stop', 'UserPromptSubmit']);
+  const pr = new RegExp(h.hooks.PermissionRequest[0].matcher);
+  assert.ok(!pr.test(`${TOOL_NAME_PREFIX}bridge_confirm`));
+  assert.ok(pr.test('Bash'));
   const pre = h.hooks.PreToolUse[0];
   assert.ok(new RegExp(`^${pre.matcher}$`).test(`${TOOL_NAME_PREFIX}bridge_confirm`));
   assert.ok(!new RegExp(`^${pre.matcher}$`).test('Bash'));

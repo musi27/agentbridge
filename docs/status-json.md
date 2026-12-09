@@ -6,7 +6,7 @@ Both commands are read-only: no Touch ID, nothing is changed (the menu bar's but
 
 ## What it never contains
 
-No message bodies, transcript text, tokens, keys, session secrets, tag codes, inbox paths or transcript paths. The snapshot is built field by field from an allowlist, and a test seeds a conversation with known message text and checks that it never appears. It contains no absolute paths either: projects are identified by an opaque hash, `folder` is a folder name only, and any absolute path inside free text (topics, titles, notices, warnings, errors) is cut to its last segment (`…/notes.md`). What it does contain, and that you should treat as personal when you share output: agent addresses and titles (Claude Code's session title), conversation topics, notice text, and folder and repository names.
+No message bodies, transcript text, full commands, file contents, tokens, keys, session secrets, tag codes, inbox paths or transcript paths. The snapshot is built field by field from an allowlist, and a test seeds a conversation with known message text and checks that it never appears. It contains no absolute paths either: projects are identified by an opaque hash, `folder` is a folder name only, and any absolute path inside free text (topics, titles, notices, warnings, errors) is cut to its last segment (`…/notes.md`). What it does contain, and that you should treat as personal when you share output: agent addresses and titles (Claude Code's session title), conversation topics, notice text, folder and repository names, and a short summary of a command or file a session asks permission for.
 
 Every agent-written string (addresses, titles, topics, notice text) is plain text: escape sequences, control characters and bidi overrides are removed, and whitespace is collapsed.
 
@@ -39,7 +39,7 @@ A breaking change bumps `schema`. Check it and refuse (or degrade) on a version 
 
 Output is stable, so two snapshots of the same state are byte-identical and diffs are meaningful:
 
-- `needs_you`: approvals first, soonest `expires_at` first (no expiry last), then paused groups by `paused_at`, then held messages by agent and reason;
+- `needs_you`: approvals first, soonest `expires_at` first (no expiry last), then paused groups by `paused_at`, then permission prompts by `waiting_since` and agent, then held messages by agent and reason;
 - `agents`: by `project.label`, then `project.key`, then `address`; agents without a project (Grok bots) last;
 - `conversations`: most recent `last_activity_at` first, then `id`;
 - `notices`: newest first;
@@ -56,7 +56,7 @@ Times are ISO 8601 UTC strings. A field documented as "or null" is always presen
 | `generated_at` | time | When the CLI built this snapshot |
 | `bridge` | object | [Bridge health](#bridge) |
 | `warnings` | array | [Things to fix](#warnings) |
-| `needs_you` | array | [Approvals and held messages](#needs_you) waiting on a human |
+| `needs_you` | array | [Approvals, paused groups, permission prompts and held messages](#needs_you) waiting on a human |
 | `agents` | array | [Agents](#agents): live ones, plus closed ones that a listed conversation names |
 | `closed_agents` | number | Closed sessions not listed in `agents` |
 | `conversations` | array | [Conversations](#conversations): pending and active, plus up to 20 that ended today (bridge local time), most recently ended first |
@@ -118,7 +118,7 @@ A paused group (0.4.0+): `type: "group_paused"`. A group a Grok bot started that
 
 <a id="actions"></a>**Actions.** `actions` lists verbs the menu bar may run for a row: `resume` runs `agentbridge resume <conversation_id> --menu-bar`, `end` runs `agentbridge end <conversation_id>`, `approve` runs `agentbridge approve <approval_id> --menu-bar`, `decline` runs `agentbridge decline <approval_id>`. The bridge asks for Touch ID before anything changes, exactly as when you type the command; `decline` needs none. A reader maps verbs to commands from its own fixed table and ignores verbs it doesn't know; the snapshot never carries a command line. Rows without `actions` are for reading and copying only.
 
-<a id="open"></a>**Open.** `open` on an approval or held messages is `{app, id}`, or null when the bridge doesn't know where the session runs (sessions started before 0.4.2 or running in the background, for example). `app` is a short name and `id` that app's own id for the session, or null:
+<a id="open"></a>**Open.** `open` on an approval, a permission prompt or held messages is `{app, id}`, or null when the bridge doesn't know where the session runs (sessions started before 0.4.2 or running in the background, for example). `app` is a short name and `id` that app's own id for the session, or null:
 
 | `app` | `id` | What the menu bar does |
 |---|---|---|
@@ -128,6 +128,18 @@ A paused group (0.4.0+): `type: "group_paused"`. A group a Grok bot started that
 | `resume` | `claude:<short_id>` or `codex:<short_id>` | The session is closed: copies what `agentbridge open <id>` prints |
 
 As with actions, a reader maps `app` from its own fixed table, checks the form of `id`, and ignores names it doesn't know. The snapshot never carries a URL or a command line. Opening never types, approves or sends anything.
+
+A permission prompt (0.4.7+): `type: "permission_prompt"`. A Claude Code or Codex session waits at its own permission prompt, for a tool agentbridge doesn't own (a shell command, a file edit, another MCP server's tool). It is for reading only: it has no `actions`, and you answer in the session. agentbridge's own prompts (`bridge_confirm`) never show here; they are `approval` rows.
+
+| Field | Type | Meaning |
+|---|---|---|
+| `agent` | address | The session that asks |
+| `tool` | string | The tool's name: `Bash`, `Edit`, `apply_patch`, …; for an MCP tool `server: tool` |
+| `summary` | string | A short line about what it wants: the command, a file's name, a web host. Empty for MCP tools and tools it doesn't know. At most 160 characters, cleaned (see below), with values after words like `token=` or `--password` shown as `•••` |
+| `waiting_since` | time | When the prompt appeared. Show how long it has waited from this; the snapshot doesn't change while it waits |
+| `open` | object or null | Where that session can be opened: see [open](#open) |
+
+`tool` and `summary` come from the tool's input, which the model wrote: treat them as untrusted. Besides the cleaning every string gets, fullwidth and other compatibility look-alikes are folded (NFKC) and zero-width characters removed. The row goes away when the prompt is answered or dismissed, when the session moves on, or after 12 hours. No hook runs on "yes": in Claude Code the row stays until the approved tool finishes; in Codex it goes within about 10 seconds. A background subagent's prompt is its own row and can stay after the main turn ends. The agent's `activity` stays `working` meanwhile. Codex shows the row only after you trust the "agentbridge: show prompt in Needs you" hook in `/hooks`.
 
 Held messages: `type: "held_messages"`, `{agent, hold, count, text, open}`. `hold` says why they wait: `unknown_mode` (until someone types in the session), `closed`, `unreachable`, `policy`, `serialized`, `cap`, `retry`, `invite_wait`, `loop_guard` (its group is paused; the menu bar shows the `group_paused` row instead). `text` is the same sentence the terminal panel shows. Messages being delivered right now are not listed.
 

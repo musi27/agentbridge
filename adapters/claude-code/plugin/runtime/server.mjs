@@ -28840,7 +28840,7 @@ var zPlace = external_exports.string().regex(PLACE_RE).optional().catch(void 0);
 var SESSION_ID_RE = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 var CODEX_SESSION_TOOL = "codex_session";
 var zSessionEvent = external_exports.object({
-  event: external_exports.enum(["start", "end", "state"]),
+  event: external_exports.enum(["start", "end", "state", "prompt"]),
   host: external_exports.enum(HOST_AGENTS).optional(),
   // default claude; codex asks for the standing instruction in the result (§11a)
   claude_pid: external_exports.number().int().positive(),
@@ -28853,8 +28853,12 @@ var zSessionEvent = external_exports.object({
   // event=state: a prompt was submitted, or the turn ended
   transcript_path: external_exports.string().optional(),
   cwd: external_exports.string().optional(),
-  place: zPlace
+  place: zPlace,
   // Codex, event=start: its MCP server doesn't get the terminal's variables
+  // event=prompt (0.4.7): the session waits at its own permission prompt (read-only row in "Needs you"; nothing answers it).
+  // Untrusted text: the bridge cleans it again and keeps it in memory only. asked_at: when the hook started (ms).
+  // agent_id: a Claude Code subagent's prompt (its row is checked against the subagent's own transcript).
+  permission_prompt: external_exports.object({ tool: external_exports.string().max(200), summary: external_exports.string().max(800), asked_at: external_exports.number().int().nonnegative(), agent_id: external_exports.string().regex(/^[A-Za-z0-9_-]{1,64}$/).optional() }).optional()
 });
 var zRegister = external_exports.object({
   claude_pid: external_exports.number().int().positive(),
@@ -31400,7 +31404,7 @@ function renderToolResult(r, nonce2, host2 = "claude") {
 }
 
 // src/version.ts
-var PLUGIN_VERSION = "0.4.6";
+var PLUGIN_VERSION = "0.4.7";
 var PLUGIN_NAME = "agentbridge";
 var MCP_SERVER_NAME = "agentbridge";
 var TOOL_NAME_PREFIX = `mcp__plugin_${PLUGIN_NAME}_${MCP_SERVER_NAME}__`;

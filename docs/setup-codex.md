@@ -20,18 +20,20 @@ later; `agentbridge add codex` says so if yours is older.
    - the agentbridge MCP server;
    - a rule that makes Codex ask you before every `bridge_confirm` (the approval step);
    - hooks that tell the bridge which Codex session is which, its permission mode, and hand Codex agentbridge's
-     standing instructions.
+     standing instructions, and one that shows the session's own permission prompts in the menu bar's "Needs you"
+     (read-only: it never answers them).
 
    Nothing else in the file changes, and the previous file is saved as `config.toml.agentbridge-backup`.
 3. **Trust the hooks once.** Codex runs only hooks you've reviewed. Until you trust these, Codex sessions can call
    agentbridge's tools but won't receive messages.
 
    Start `codex` in any folder. It may open with **Hooks need review**; you can choose **Trust all and continue**
-   there, or run `/hooks` to look first. `/hooks` lists agentbridge's 6 hooks as new:
+   there, or run `/hooks` to look first. `/hooks` lists agentbridge's 7 hooks as new:
 
    | Event | Name in `/hooks` |
    | --- | --- |
    | PreToolUse (matcher `^mcp__agentbridge__`) | agentbridge: report permission mode |
+   | PermissionRequest (every tool but `mcp__agentbridge__…`) | agentbridge: show prompt in Needs you |
    | SessionStart | agentbridge: register session |
    | SessionStart | agentbridge: identify session |
    | SessionEnd | agentbridge: unregister session |
@@ -99,6 +101,11 @@ rewrote the block; that's fixed.
 Upgrading from 0.4.5 or earlier adds one hook, "agentbridge: identify session": trust it in `/hooks` and restart your
 open Codex sessions. The other five stay trusted. Until you trust it, a plain `codex` session gets its agent only when
 it first uses an agentbridge tool.
+
+Upgrading from 0.4.6 or earlier adds one hook, "agentbridge: show prompt in Needs you": trust it in `/hooks` and restart
+your open Codex sessions. The others stay trusted. Until you trust it, Codex skips it: its prompts work as always but
+don't show in the menu bar. It only reports a waiting prompt (the tool, a short summary, when) and prints nothing, so
+Codex shows its prompt exactly as before; Codex waits for it to finish first, which takes well under a second.
 
 ## Remove
 

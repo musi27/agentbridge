@@ -56,6 +56,11 @@ export interface NeedsGroupPaused {
   paused_at: string | null;
   actions: NeedAction[];
 }
+/**
+ * A Claude Code or Codex session waiting at its own permission prompt (0.4.7). Read-only: no `actions`, it is answered in
+ * the session. `tool` and `summary` come from the tool's input (untrusted, cleaned, capped); never the full command.
+ */
+export interface NeedsPermissionPrompt { type: 'permission_prompt'; agent: string; tool: string; summary: string; waiting_since: string; open: NeedOpen | null }
 export interface NeedsHeld { type: 'held_messages'; agent: string; hold: string; count: number; text: string; open: NeedOpen | null }
 export interface StatusAgent {
   address: string; app: string; name: string; short_id: string; title: string | null;
@@ -93,7 +98,7 @@ export interface StatusSnapshot {
   schema: number; kind: 'snapshot'; generated_at: string;
   bridge: StatusBridge | { running: false; error: string; cli_version: string };
   warnings: StatusWarning[];
-  needs_you: Array<NeedsApproval | NeedsGroupPaused | NeedsHeld>;
+  needs_you: Array<NeedsApproval | NeedsGroupPaused | NeedsPermissionPrompt | NeedsHeld>;
   agents: StatusAgent[];
   closed_agents: number;
   conversations: StatusConversation[];
@@ -149,6 +154,7 @@ export function buildStatusJson(s: WatchStatus, o: { cliVersion: string; nowMs: 
   const approvals: NeedsApproval[] = [];
   const held: NeedsHeld[] = [];
   const paused: NeedsGroupPaused[] = [];
+  const prompts: NeedsPermissionPrompt[] = [];
   for (const w of v.waiting) {
     if (w.type === 'approval') {
       const a = expiresAt.get(w.id);
@@ -165,11 +171,14 @@ export function buildStatusJson(s: WatchStatus, o: { cliVersion: string; nowMs: 
       });
     } else if (w.type === 'group_paused') {
       paused.push({ type: 'group_paused', conversation_id: w.id, initiator: w.initiator, members: w.members, paused_after: w.pausedAfter, held: w.held, paused_at: w.pausedAt, actions: ['resume', 'end'] });
+    } else if (w.type === 'prompt') {
+      prompts.push({ type: 'permission_prompt', agent: w.participant, tool: noPaths(w.tool), summary: noPaths(w.summary), waiting_since: w.since, open: needOpen(raw.get(w.participant)) });
     } else held.push({ type: 'held_messages', agent: w.participant, hold: plainText(w.hold), count: w.count, text: noPaths(w.text), open: needOpen(raw.get(w.participant)) });
   }
   approvals.sort((x, y) => (x.expires_at === y.expires_at ? cmp(x.approval_id, y.approval_id) : x.expires_at === null ? 1 : y.expires_at === null ? -1 : cmp(x.expires_at, y.expires_at)));
   held.sort((x, y) => cmp(x.agent, y.agent) || cmp(x.hold, y.hold));
   paused.sort((x, y) => cmp(x.paused_at ?? '', y.paused_at ?? '') || cmp(x.conversation_id, y.conversation_id));
+  prompts.sort((x, y) => cmp(x.waiting_since, y.waiting_since) || cmp(x.agent, y.agent));
   const pausedIds = new Set((s.paused_groups ?? []).map((g) => plainText(g.conversation_id)));
 
   const conversations: StatusConversation[] = (s.conversation_list ?? []).map((c) => ({
@@ -208,7 +217,7 @@ export function buildStatusJson(s: WatchStatus, o: { cliVersion: string; nowMs: 
 
   return {
     schema: STATUS_SCHEMA, kind: 'snapshot', generated_at: iso(o.nowMs), bridge, warnings,
-    needs_you: [...approvals, ...paused, ...held], agents, closed_agents: Math.max(0, closed), conversations,
+    needs_you: [...approvals, ...paused, ...prompts, ...held], agents, closed_agents: Math.max(0, closed), conversations,
     notices: v.notices.map((n) => ({ at: n.at, title: noPaths(n.title), body: noPaths(n.body) })),
   };
 }

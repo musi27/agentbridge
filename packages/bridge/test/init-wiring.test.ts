@@ -168,6 +168,40 @@ test('init: re-running is idempotent (same identity, no duplicate rules, managed
   } finally { w.cleanup(); }
 });
 
+// Claude Code 2.1.336's own wording on an upgrade: add and install only say "already"; update re-records the version.
+const upgradeClaude = (update: CommandResult = { code: 0, stdout: 'Checking for updates for plugin "agentbridge@agentbridge" at user scope…\n✔ Plugin "agentbridge" updated from 0.2.8 to 0.4.7 for scope user. Restart to apply changes.\n', stderr: '' }) =>
+  (args: string[]): CommandResult => {
+    if (args[1] === 'marketplace' && args[2] === 'add') return { code: 0, stdout: "✔ Marketplace 'agentbridge' already on disk — declared in user settings\n", stderr: '' };
+    if (args[1] === 'install') return { code: 0, stdout: `✔ Plugin "agentbridge@agentbridge" is already installed (scope: user) — \`claude plugin update agentbridge@agentbridge\` re-records its version, 0.2.8 to 0.4.7\n`, stderr: '' };
+    if (args[1] === 'update') return update;
+    return args[0] === '--version' ? { code: 0, stdout: '2.1.340 (Claude Code)\n', stderr: '' } : { code: 0, stdout: 'ok', stderr: '' };
+  };
+
+test('init: an installed plugin is updated, not left at the version of its first install', async () => {
+  const w = world({ claude: upgradeClaude() });
+  try {
+    const r = await runInit(w.deps, { yes: true });
+    assert.ok(r.ok, w.lines.join('\n'));
+    assert.deepEqual(w.claudeCalls.slice(0, 5), [['--version'], ['plugin', 'marketplace', 'add', '/repo/agentbridge'], ['plugin', 'install', PLUGIN_ID, '--scope', 'user'],
+      ['plugin', 'marketplace', 'update', 'agentbridge'], ['plugin', 'update', PLUGIN_ID, '--scope', 'user']]);
+    assert.equal(r.steps.find((s) => s.id === 'plugin')!.detail, `plugin ${PLUGIN_ID} updated from 0.2.8 to 0.4.7 (user scope); restart open Claude Code sessions to load it`);
+  } finally { w.cleanup(); }
+  const same = world({ claude: upgradeClaude({ code: 0, stdout: '✔ agentbridge is already at the latest version (0.4.7).\n', stderr: '' }) });
+  try {
+    const r = await runInit(same.deps, { yes: true });
+    assert.equal(r.steps.find((s) => s.id === 'plugin')!.detail, `plugin ${PLUGIN_ID} already installed and up to date (user scope)`);
+  } finally { same.cleanup(); }
+  const failed = world({ claude: upgradeClaude({ code: 1, stdout: '', stderr: 'boom\n' }) });
+  try {
+    const r = await runInit(failed.deps, { yes: true });
+    const plugin = r.steps.find((s) => s.id === 'plugin')!;
+    assert.equal(plugin.ok, false);
+    assert.equal(plugin.detail, 'plugin update failed: boom');
+    assert.equal(plugin.fix, `claude plugin marketplace update agentbridge && claude plugin update ${PLUGIN_ID} --scope user`);
+    assert.equal(r.steps.find((s) => s.id === 'identity')!.ok, true); // the rest still runs
+  } finally { failed.cleanup(); }
+});
+
 test('init: failures print exact fixes; presence failure stops before any key or policy change', async () => {
   const noClaude = world({ claude: () => new Error('claude not found on PATH') });
   try {

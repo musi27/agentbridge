@@ -294,3 +294,22 @@ test('working and idle agents carry the time; held messages still need you', asy
   snap.needs_you = [{ type: 'held_messages', agent: 'claude:ledgerly', hold: 'policy', count: 1, text: 'x' }];
   assert.deepEqual(row(await model(snap), 'claude:ledgerly'), ['needs_you', 'held']);
 });
+
+test('0.4.7: a session at its own permission prompt is a read-only row (no buttons, no notification) and needs you', async (t) => {
+  if (skip) return t.skip(skip);
+  const s = small() as { agents: Array<Record<string, unknown>>; needs_you: unknown[] } & Record<string, unknown>;
+  const a = s.agents.find((x) => x['address'] === 'codex:ledgerly')!;
+  a['activity'] = 'working'; a['title'] = 'invoice export'; a['folder'] = 'ledgerly';
+  s.needs_you = [{ type: 'permission_prompt', agent: 'codex:ledgerly', tool: 'Bash', summary: 'npm publish', waiting_since: new Date(Date.parse(NOW) - 4 * 60_000).toISOString(), open: { app: 'terminal', id: null } }];
+  const m = await model(s);
+  assert.equal(m.icon_count, 1);
+  const r = m.needs_you[0] as Model['needs_you'][number] & { actions: unknown[]; notification?: unknown; request?: unknown; open?: { label: string } };
+  assert.deepEqual([r.kind, r.verb, r.target, r.meta, r.context, r.copy], ['permission_prompt', 'Answer in', 'codex:ledgerly', '4m', 'Bash · npm publish', 'codex:ledgerly']);
+  assert.match(r.detail, /^codex:ledgerly \(invoice export · ledgerly\) waits at its own permission prompt: Bash · npm publish\. Answer it in the session/);
+  assert.deepEqual(r.actions, []);
+  assert.equal(r.notification, undefined);
+  assert.equal(r.request, undefined);
+  assert.equal(r.open?.label, 'Open Terminal');
+  const row = m.by_project.flatMap((g) => g.agents).find((x) => x.address === 'codex:ledgerly')!;
+  assert.deepEqual([row.state, row.tag], ['needs_you', 'permission']);
+});

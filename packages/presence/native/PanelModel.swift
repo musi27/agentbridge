@@ -32,6 +32,8 @@ struct Snapshot: Decodable {
     let agent: String?; let hold: String?; let count: Int?; let text: String?
     // group_paused (bridge 0.4.0+): a Grok-started group the loop guard paused; only the user continues it (M3)
     let initiator: String?; let members: [String]?; let paused_after: Int?; let held: Int?; let paused_at: String?
+    // permission_prompt (bridge 0.4.7+): a session waits at its own permission prompt; read-only, answered in the session
+    let tool: String?; let summary: String?; let waiting_since: String?
     /// What the menu bar may do for this row ("resume", "end", "approve", "decline"). Approvals: nil from a bridge before 0.4.1.
     let actions: [String]?
     /// Where this row's session is (bridge 0.4.2+): see `sessionOpen`.
@@ -41,7 +43,7 @@ struct Snapshot: Decodable {
   struct Project: Decodable { let key: String; let label: String }
   struct Agent: Decodable {
     let address: String; let app: String?; let name: String?; let title: String?; let mode: String?
-    let state: String?; let activity: String?; let activity_since: String?; let project: Project?
+    let state: String?; let activity: String?; let activity_since: String?; let project: Project?; let folder: String?
   }
   struct Conversation: Decodable {
     struct Turns: Decodable { let used: Int?; let limit: Int? }
@@ -97,7 +99,7 @@ struct AgentGroup: Encodable, Identifiable {
 /// One "Needs you" line: where to act ("Answer in codex:trailmap"), a short meta ("7 min", "1 held") and a copy button.
 struct NeedRow: Encodable, Identifiable {
   let id: String
-  let kind: String          // "approval" | "held" | "group_paused"
+  let kind: String          // "approval" | "held" | "group_paused" | "permission_prompt"
   let verb: String          // "Answer in" | "Type in" | "Run agentbridge approve for"
   let target: String        // display name of the agent to act in
   let app: String           // that agent's app ("claude", "codex", …): its icon goes before the name
@@ -457,8 +459,10 @@ struct Clock {
 
 /// `moreTurns`: agents whose only waiting approvals are "more turns" (extend) requests. The status JSON's
 /// `approval` activity covers invites and extends alike; the needs list says which.
-func agentState(_ a: Snapshot.Agent, held: Set<String>, moreTurns: Set<String> = [], clock: Clock) -> (AgentState, String?) {
+func agentState(_ a: Snapshot.Agent, held: Set<String>, moreTurns: Set<String> = [], prompts: Set<String> = [], clock: Clock) -> (AgentState, String?) {
   let activity = a.activity ?? a.state ?? "live"
+  // waiting at its own permission prompt (0.4.7): needs you, though only in the session itself
+  if prompts.contains(a.address) && activity != "approval" && activity != "closed" && a.state != "closed" { return (.needsYou, "permission") }
   switch activity {
   case "approval": return (.needsYou, moreTurns.contains(a.address) ? "more turns?" : "invited")
   case "in_conversation": return (.talking, "talking")
@@ -548,6 +552,7 @@ func buildModel(_ s: Snapshot, clock: Clock) -> PanelModel {
   // messages the loop guard holds wait on the group, not on the session they are for: the group_paused row covers them
   let needs = allNeeds.filter { !($0.type == "held_messages" && $0.hold == "loop_guard") }
   let held = Set(needs.filter { $0.type == "held_messages" }.compactMap { $0.agent })
+  let prompts = Set(needs.filter { $0.type == "permission_prompt" }.compactMap { $0.agent })
   // who is asked to approve (answer_in, else the invitee): an agent asked only for more turns is not "invited"
   let approvalsFor = { (extend: Bool) in Set(needs.filter { $0.type == "approval" && ($0.kind == "extend") == extend }.compactMap { $0.answer_in ?? $0.to }) }
   let moreTurns = approvalsFor(true).subtracting(approvalsFor(false))
@@ -602,6 +607,20 @@ func buildModel(_ s: Snapshot, clock: Clock) -> PanelModel {
         detail: "A group \(initiator) started paused after \(k) messages in a row. Only you can continue it, here on this Mac.",
         copyLabel: "Copy command agentbridge resume \(cid)", copy: "agentbridge resume \(cid)", expiresAt: nil, actions: actions,
         agent: initiator, conversation: cid, notification: pausedNotification(initiator: initiator, after: k, held: h)))
+    } else if n.type == "permission_prompt" {
+      // read-only: no actions, no notification (Claude Code and Codex notify themselves). The tool and summary are
+      // untrusted text the CLI already cleaned; they are shown as text only and never reach a Touch ID prompt.
+      let agent = n.agent ?? "?"; let tool = n.tool ?? "?"
+      let a = s.agents?.first { $0.address == agent }
+      let place = [a?.title, a?.folder].compactMap { $0 }.filter { !$0.isEmpty }
+      let waited = clock.ago(n.waiting_since)
+      needRows.append(NeedRow(
+        id: "prompt-\(agent)", kind: "permission_prompt", verb: "Answer in", target: displayName(agent), app: appOf(agent),
+        meta: waited.map { $0 == "now" ? "just now" : $0 } ?? "",
+        context: [tool, n.summary].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · "),
+        detail: "\(agent)\(place.isEmpty ? "" : " (\(place.joined(separator: " · ")))") waits at its own permission prompt: \(tool)"
+          + ((n.summary ?? "").isEmpty ? "" : " · \(n.summary!)") + ". Answer it in the session; AgentBridge only shows it.",
+        copyLabel: "Copy address \(agent)", copy: agent, expiresAt: nil, open: sessionOpen(n.open, agent: agent), agent: agent))
     } else if n.type == "held_messages" {
       let agent = n.agent ?? "?"; let c = n.count ?? 0
       needRows.append(NeedRow(
@@ -616,7 +635,7 @@ func buildModel(_ s: Snapshot, clock: Clock) -> PanelModel {
   var rows: [(Int, AgentRow)] = []
   for (i, a) in agents.enumerated() {
     let app = a.app ?? appOf(a.address)
-    let (st, tag) = agentState(a, held: held, moreTurns: moreTurns, clock: clock)
+    let (st, tag) = agentState(a, held: held, moreTurns: moreTurns, prompts: prompts, clock: clock)
     let name = a.address.hasPrefix(app + ":") ? String(a.address.dropFirst(app.count + 1)) : (a.name ?? a.address)
     rows.append((i, AgentRow(address: a.address, app: app, badge: appBadge(app), name: name, title: a.title, project: a.project?.label, state: st, tag: tag)))
   }

@@ -37,3 +37,35 @@ export function preview(s: string, n: number): string {
   const sp = cut.lastIndexOf(' ');
   return (sp > (n - 1) * 0.8 ? cut.slice(0, sp) : cut) + '…';
 }
+
+// Control, format (bidi, zero-width, invisible operators), private-use and unpaired surrogate code points.
+const PROMPT_DROP_RE = /[\p{Cc}\p{Cf}\p{Co}\p{Cs}]/gu;
+// Best effort: secret-looking values (`Bearer x`, `API_KEY=x`, `"token": "x"`, `--password x`) become `•••`.
+const SECRET_RES: ReadonlyArray<readonly [RegExp, string]> = [
+  // well-known token shapes, wherever they appear (OpenAI/Anthropic, GitHub, Slack, AWS key id, GitLab, Google)
+  [/\b(?:sk-[A-Za-z0-9_-]{16,}|gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|xox[abprs]-[A-Za-z0-9-]{10,}|A[KS]IA[0-9A-Z]{16}|glpat-[A-Za-z0-9_-]{20,}|AIza[0-9A-Za-z_-]{35})/g, '•••'],
+  // scheme://user:password@host
+  [/\b([a-z][a-z0-9+.-]*:\/\/[^\s/:@]*:)[^\s/@]+@/gi, '$1•••@'],
+  [/(authorization\s*:\s*(?:token|digest)\s+)[^\s"']+/gi, '$1•••'],
+  [/\b(bearer|basic)\s+[A-Za-z0-9._~+/=-]{8,}/gi, '$1 •••'],
+  // a password glued to its flag: mysql -pSECRET (mysqldump, mysqladmin, mariadb), sshpass -p SECRET
+  [/(\b(?:mysql|mysqldump|mysqladmin|mariadb(?:-dump)?)\b[^|;&]*?\s-p)("[^"]*"|'[^']*'|[^\s"']+)/gi, '$1•••'],
+  [/(\bsshpass\s+-p\s*)("[^"]*"|'[^']*'|\S+)/gi, '$1•••'],
+  [/([A-Za-z0-9_.-]*(?:token|secret|passw(?:or)?d|pwd|api[_-]?key|credential|auth)s?["']?\s*[:=]\s*)("[^"]*"|'[^']*'|[^\s"']+)/gi, '$1•••'],
+  [/((?:^|\s)--?[A-Za-z0-9_-]*(?:token|secret|passw(?:or)?d|api[_-]?key)s?\s+)("[^"]*"|'[^']*'|\S+)/gi, '$1•••'],
+];
+
+/**
+ * Text from another program's tool input (a command, a file name) that the menu bar shows read-only (§7.3, 0.4.7).
+ * One line; escape sequences, controls, bidi and zero-width characters removed; compatibility look-alikes folded
+ * (NFKC: fullwidth letters, ligatures); values after words like `token=` or `--password` replaced with `•••`;
+ * at most `max` code points, cut with an ellipsis. Work is bounded for huge inputs.
+ */
+export function sanitizePromptText(s: unknown, max: number): string {
+  if (typeof s !== 'string' || max <= 0) return '';
+  const flat = s.slice(0, Math.max(256, max * 8)).replace(ANSI_RE, '').normalize('NFKC')
+    .replace(/\s+/gu, ' ').replace(PROMPT_DROP_RE, '');
+  const clean = SECRET_RES.reduce((acc, [re, to]) => acc.replace(re, to), flat).replace(/ {2,}/g, ' ').trim();
+  const cps = Array.from(clean);
+  return cps.length <= max ? clean : cps.slice(0, max - 1).join('').trimEnd() + '…';
+}

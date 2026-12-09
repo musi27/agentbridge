@@ -6,6 +6,7 @@ import type { IpcConnection } from './ipc-client.ts';
 import { bridgeSocketPath } from './paths.ts';
 import { runsIn, sessionPlace } from './place.ts';
 import { findCli, setupInProgress, startBridgeDetached } from './start-bridge.ts';
+import { isOwnTool, promptSummary, toolLabel } from './prompt-summary.ts';
 import { PLUGIN_VERSION } from './version.ts';
 
 /** The fields of Claude Code's hook input we use (M0 V3 lists what each event carries). */
@@ -16,10 +17,15 @@ export interface HookInput {
   permission_mode?: string;
   transcript_path?: string;
   cwd?: string;
+  /** PermissionRequest: the tool the session asks about, and its input (untrusted; only a summary is sent). */
+  tool_name?: string;
+  tool_input?: unknown;
+  /** Claude Code: set when a subagent (not the main agent) asks. */
+  agent_id?: string;
 }
 
 export interface SessionEventParams {
-  event: 'start' | 'end' | 'state';
+  event: 'start' | 'end' | 'state' | 'prompt';
   host?: 'codex';
   claude_pid: number;
   session_id: string;
@@ -31,6 +37,8 @@ export interface SessionEventParams {
   cwd?: string;
   /** Where a Codex session runs (place.ts). */
   place?: string;
+  /** event=prompt (0.4.7): the session waits at its own permission prompt. Read-only: nothing answers it. */
+  permission_prompt?: { tool: string; summary: string; asked_at: number; agent_id?: string };
 }
 
 const SOURCES = ['startup', 'resume', 'clear', 'compact', 'fork'] as const;
@@ -40,15 +48,20 @@ export const HOOK_IPC_PROTOCOL = 1;
 export const HOOK_PERMISSION_MODES: readonly PermissionMode[] = ['default', 'plan', 'acceptEdits', 'auto', 'dontAsk', 'bypassPermissions', 'unknown'];
 const STATE_EVENTS = new Set(['UserPromptSubmit', 'PreToolUse', 'Stop']);
 
-/** Map one hook input to a `session_event`; null for events we don't report or inputs without a session id. */
-export function buildSessionEvent(input: HookInput, claudePid: number, host: 'claude' | 'codex' = 'claude'): SessionEventParams | null {
+/** Map one hook input to a `session_event`; null for events we don't report or inputs without a session id.
+ *  `now`: when the prompt was asked (the hook process's start), for a PermissionRequest. */
+export function buildSessionEvent(input: HookInput, claudePid: number, host: 'claude' | 'codex' = 'claude', now: number = Date.now()): SessionEventParams | null {
   const name = input.hook_event_name;
   if (typeof input.session_id !== 'string' || !input.session_id || !Number.isInteger(claudePid) || claudePid <= 0) return null;
   let event: SessionEventParams['event'];
   if (name === 'SessionStart') event = 'start';
   else if (name === 'SessionEnd') event = 'end';
   else if (name && STATE_EVENTS.has(name)) event = 'state';
-  else return null;
+  else if (name === 'PermissionRequest') {
+    // agentbridge's own prompts (bridge_confirm) are never reported, whatever the matcher let through
+    if (typeof input.tool_name !== 'string' || !input.tool_name || isOwnTool(input.tool_name)) return null;
+    event = 'prompt';
+  } else return null;
   const p: SessionEventParams = { event, claude_pid: claudePid, session_id: input.session_id, ...(host === 'codex' ? { host } : {}) };
   if (event === 'start' && (SOURCES as readonly string[]).includes(input.source ?? '')) p.source = input.source as NonNullable<SessionEventParams['source']>;
   // SessionStart/SessionEnd carry no permission_mode (M0 V3); the bridge keeps the mode `unknown` until a state event.
@@ -60,8 +73,15 @@ export function buildSessionEvent(input: HookInput, claudePid: number, host: 'cl
   else if (name === 'Stop') p.phase = 'idle';
   if (typeof input.transcript_path === 'string' && input.transcript_path) p.transcript_path = input.transcript_path;
   if (typeof input.cwd === 'string' && input.cwd) p.cwd = input.cwd;
+  if (event === 'prompt') {
+    p.permission_prompt = { tool: toolLabel(input.tool_name!) || '?', summary: promptSummary(input.tool_name!, input.tool_input), asked_at: Math.round(now) };
+    if (typeof input.agent_id === 'string' && /^[A-Za-z0-9_-]{1,64}$/.test(input.agent_id)) p.permission_prompt.agent_id = input.agent_id;
+  }
   return p;
 }
+
+/** A PermissionRequest exchange with the bridge: short, so Codex (which waits for its hooks) shows its prompt at once. */
+export const PROMPT_EVENT_TIMEOUT_MS = 300;
 
 /** hello + session_event on a short-lived connection. Resolves 'ok', 'offline' (no bridge) or 'error'.
  *  `onContext` receives the standing instruction the bridge returns for a Codex SessionStart (§11a). */
@@ -94,6 +114,8 @@ export interface RunHookDeps {
   eventTimeoutMs?: number;
   /** Which host ran the hook (`--host=codex` in the hook command); default Claude Code. */
   host?: 'claude' | 'codex';
+  /** When the host started this hook (PermissionRequest: when its prompt was asked); default now. */
+  askedAt?: number;
 }
 
 /** Codex SessionStart waits for the bridge to return the standing instruction (LIMITS.codexContextWaitMs + slack). */
@@ -113,8 +135,10 @@ export async function runHook(stdin: string, deps: RunHookDeps = {}): Promise<st
   if (!input || typeof input !== 'object') return '';
   const env = deps.env ?? process.env;
   const host = deps.host ?? 'claude';
-  const params = buildSessionEvent(input, deps.ppid ?? process.ppid, host);
+  const params = buildSessionEvent(input, deps.ppid ?? process.ppid, host, deps.askedAt);
   if (!params) return '';
+  // report and go: never a decision (no output), never a bridge start, never a wait. The host shows its own prompt.
+  if (params.event === 'prompt') { await sendSessionEvent(bridgeSocketPath(env), params, deps.eventTimeoutMs ?? PROMPT_EVENT_TIMEOUT_MS); return ''; }
   if (host === 'codex' && params.event === 'start') {
     const place = sessionPlace(env, host, runsIn(params.claude_pid));
     if (place) params.place = place;

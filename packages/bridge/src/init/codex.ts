@@ -6,15 +6,16 @@ import { existsSync, mkdirSync, readFileSync, realpathSync, renameSync, writeFil
 import { homedir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { versionAtLeast, parseVersion } from '@agentbridge/adapter-claude-code';
+import { versionAtLeast, parseVersion, notPrefixMatcher } from '@agentbridge/adapter-claude-code';
 import { CODEX_SESSION_TOOL } from '@agentbridge/protocol';
 
 type Env = Readonly<Record<string, string | undefined>>;
 
 export const BEGIN = '# >>> agentbridge (managed by `agentbridge add codex`; remove with `agentbridge remove codex`)';
 export const END = '# <<< agentbridge';
-/** Hook events the bridge needs: lifecycle, the permission mode, and the standing instruction at start. */
-export const CODEX_HOOK_EVENTS = ['SessionStart', 'UserPromptSubmit', 'PreToolUse', 'Stop', 'SessionEnd'] as const;
+/** Hook events the bridge needs: lifecycle, the permission mode, the standing instruction at start, and (0.4.7) the
+ *  session's own permission prompts, shown read-only in "Needs you". */
+export const CODEX_HOOK_EVENTS = ['SessionStart', 'UserPromptSubmit', 'PreToolUse', 'PermissionRequest', 'Stop', 'SessionEnd'] as const;
 /**
  * Each hook's `statusMessage`: Codex shows it as the hook's title in /hooks (else "Unnamed hook") and next to
  * "Running hook" while a slow one runs. It is part of the hash Codex trusts, so changing a name asks for review again.
@@ -23,9 +24,18 @@ export const CODEX_HOOK_NAMES: Readonly<Record<(typeof CODEX_HOOK_EVENTS)[number
   SessionStart: 'agentbridge: register session',
   UserPromptSubmit: 'agentbridge: report session state',
   PreToolUse: 'agentbridge: report permission mode',
+  PermissionRequest: 'agentbridge: show prompt in Needs you',
   Stop: 'agentbridge: report turn end',
   SessionEnd: 'agentbridge: unregister session',
 };
+
+/** Codex's own name prefix for agentbridge's MCP tools. Their prompts (bridge_confirm) never reach the PermissionRequest hook. */
+export const CODEX_OWN_TOOL_PREFIX = 'mcp__agentbridge__';
+/**
+ * The PermissionRequest hook only reports (it prints nothing, so Codex shows its own prompt), but Codex waits for it before
+ * showing that prompt, and treats exit code 2 as "deny". The hook exits 0 within a second; this timeout is the backstop.
+ */
+export const CODEX_PROMPT_HOOK_TIMEOUT = 2;
 
 /** The second SessionStart hook: Codex calls the session's own MCP server, which learns the session id that way (§11a). */
 export const CODEX_SESSION_HOOK_NAME = 'agentbridge: identify session';
@@ -78,7 +88,10 @@ export function codexBlock(nodePath: string, runtimeDir: string): string {
   for (const ev of CODEX_HOOK_EVENTS) {
     lines.push('', `[[hooks.${ev}]]`);
     if (ev === 'PreToolUse') lines.push('matcher = "^mcp__agentbridge__"');
-    lines.push(`[[hooks.${ev}.hooks]]`, 'type = "command"', `command = ${q(hookCmd)}`, `timeout = ${ev === 'SessionStart' ? 8 : 3}`, `statusMessage = ${q(CODEX_HOOK_NAMES[ev])}`);
+    // every tool but ours (Codex's regex has no lookahead, so "not this prefix" is spelled out)
+    if (ev === 'PermissionRequest') lines.push(`matcher = ${q(notPrefixMatcher(CODEX_OWN_TOOL_PREFIX))}`);
+    const timeout = ev === 'SessionStart' ? 8 : ev === 'PermissionRequest' ? CODEX_PROMPT_HOOK_TIMEOUT : 3;
+    lines.push(`[[hooks.${ev}.hooks]]`, 'type = "command"', `command = ${q(hookCmd)}`, `timeout = ${timeout}`, `statusMessage = ${q(CODEX_HOOK_NAMES[ev])}`);
     // in the same group, after the first: the trust the user gave the other hooks stays valid
     if (ev === 'SessionStart') lines.push(`[[hooks.${ev}.hooks]]`, 'type = "mcp_tool"', 'server = "agentbridge"', `tool = ${q(CODEX_SESSION_TOOL)}`, 'timeout = 5', `statusMessage = ${q(CODEX_SESSION_HOOK_NAME)}`);
   }
@@ -164,7 +177,8 @@ export function removeCodex(o: { env?: Env } = {}): CodexSetupResult {
 /** What the user still has to do in Codex after `add codex`. */
 export const CODEX_NEXT_STEPS = [
   'Next, in Codex (one time):',
-  '  1. Start codex in any folder and run /hooks. Trust the 6 "agentbridge: …" hooks: Codex only runs hooks you have reviewed.',
+  '  1. Start codex in any folder and run /hooks. Trust the 7 "agentbridge: …" hooks: Codex only runs hooks you have reviewed.',
+  '     (Upgrading from 0.4.6 or earlier: trust the new "agentbridge: show prompt in Needs you" hook. Until then Codex skips it and its prompts don\'t show in Needs you.)',
   '  2. Leave approvals on (the default). agentbridge refuses approvals made by Codex auto-review (--approve-for-me).',
   'Then any new Codex session can talk to your other agents: ask it to list agents or start a conversation.',
 ];

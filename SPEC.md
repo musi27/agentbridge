@@ -558,6 +558,7 @@ Within the §2.3 boundary this protects against agents casually or accidentally 
      - `claude_pid` is the hook's parent PID.
      - The hook gets **no** `permission_mode` on SessionStart.
      - Later events say whether a turn runs (0.4.3): `phase: working` on UserPromptSubmit, `idle` on Stop. The bridge keeps it in memory per process and session, for the agent panel only. An interrupt or an error fires no Stop hook, and a blocked Stop hook lets the turn go on, so the bridge also reads the kind and time of the last step in the session's transcript (never text). A transcript that hasn't grown for 30 minutes (12 hours while a Claude Code tool call waits) also clears it.
+     - The PermissionRequest hook (0.4.7) sends `event: "prompt"` with `permission_prompt: { tool, summary, asked_at, agent_id? }` when the session waits at its own permission prompt. It is a read-only "Needs you" row: the hook prints nothing, so the host shows its own prompt, and the user answers there. It never runs for agentbridge's own tools. `tool` is the tool's name and `summary` a cleaned line of at most 160 characters (the command, a file's name, a host; nothing for MCP tools), never the full input. The bridge cleans both again and keeps them in memory per process and session. The row clears on the session's next hook event, when the transcript has a newer step than the prompt and no tool call in its tail is without a result (the tool ran, was refused or was interrupted; a call run alongside that answers first doesn't count), when the turn is idle, when the process is gone, or after 12 hours. No hook runs on "yes", so a Claude Code row stays until the approved tool finishes (Claude Code writes nothing in between; checked on 2.1.336). `agent_id` (Claude Code) marks a subagent's prompt: its own row, checked against `<session>/subagents/agent-<id>.jsonl`, cleared only by that transcript, the session's start or end, the process or the 12 hours, because a background subagent can still wait after the main turn's Stop. Codex has PermissionRequest hooks from 0.122.0, below the 0.165.0 agentbridge needs; older Codex ignores unknown hook events. See [docs/security.md](docs/security.md#a-sessions-own-permission-prompts-in-needs-you).
   2. **The MCP server** (also a direct child of `claude`) reads `CLAUDE_CODE_MESSAGING_SOCKET` and `CLAUDE_CODE_MESSAGING_TOKEN` from its own environment. It then calls `register_session { claude_pid, inbox: {socket, token}, tag_nonce, place? }`. The bridge:
      - verifies the connecting process is a child of `claude_pid` (macOS `proc_pidinfo`; best effort, §2.3)
      - binds the connection to the participant for that Claude process (creating it if new)
@@ -599,7 +600,7 @@ Within the §2.3 boundary this protects against agents casually or accidentally 
 
 - A Claude Code plugin from the in-repo marketplace, containing:
   - an MCP server (stdio)
-  - hooks: SessionStart, SessionEnd, plus any events needed to refresh the permission mode
+  - hooks: SessionStart, SessionEnd, plus any events needed to refresh the permission mode, and PermissionRequest for every tool but agentbridge's own (0.4.7, read-only, §10)
 - The **standing instruction** (Appendix C) goes in the MCP server's `instructions` field. Claude Code truncates it after about 4,096 characters, adding a `… [truncated]` notice. CI checks that Appendix C with the nonce expanded stays under 4,000. Plugin `CLAUDE.md` files are not loaded.
 - **Deny rules** cannot ship inside a plugin: a plugin `settings.json` permission rule is ignored. `init` writes them into the user's Claude Code settings (§11.4), and `doctor` checks they are present.
 - **Plugin layout:** the plugin's `.mcp.json` must not sit in a folder users open as a project. Claude Code would offer it as a separate project server.
@@ -674,7 +675,8 @@ started with `--host=codex`.
     `default_tools_approval_mode = "approve"`. Codex otherwise asks before every MCP tool.
   - `[mcp_servers.agentbridge.tools.bridge_confirm] approval_mode = "prompt"`. Codex then asks the user before every
     `bridge_confirm`, offering only **Allow / Cancel**.
-  - Hooks on SessionStart, UserPromptSubmit, PreToolUse (`^mcp__agentbridge__`), Stop and SessionEnd, running
+  - Hooks on SessionStart, UserPromptSubmit, PreToolUse (`^mcp__agentbridge__`), PermissionRequest (every tool but
+    `mcp__agentbridge__…`, spelled out without lookahead, which Codex's regex lacks; 2 s timeout), Stop and SessionEnd, running
     `node …/runtime/hook.mjs --host=codex`. Each has a `statusMessage` ("agentbridge: register session", …), which
     Codex shows as the hook's name in `/hooks` (otherwise "Unnamed hook").
   - A second SessionStart hook of type `mcp_tool` ("agentbridge: identify session"), which calls `codex_session` on the

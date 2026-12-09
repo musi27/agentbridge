@@ -758,13 +758,19 @@ struct NeedsYouSection: View {
         Diamond(color: .abNeed)
         Text(r.verb).lineLimit(1).fixedSize()
         AppIconView(app: r.app, size: 15)
-        (Text(bareName(r.target)).fontWeight(.semibold) + Text(r.meta.isEmpty ? "" : " · \(r.meta)"))
-          .lineLimit(1).truncationMode(.middle)
+        // The name has the first line to itself (beside the button), so a normal name isn't cut; only a really long one
+        // is, in the middle. The time or count sits at the end of the second line, never run into the name.
+        Text(bareName(r.target)).fontWeight(.semibold).lineLimit(1).truncationMode(.middle).layoutPriority(1)
         Spacer(minLength: 4)
         if let o = r.open, let runner { OpenSessionButton(open: o, row: r, runner: runner) } else { CopyButton(value: r.copy, label: r.copyLabel) }
       }
-      if !r.context.isEmpty {
-        Text(r.context).font(.system(size: 11)).foregroundColor(.secondary).lineLimit(1).truncationMode(.tail).padding(.leading, 14)
+      if !r.context.isEmpty || !r.meta.isEmpty {
+        HStack(spacing: 6) {
+          Text(r.context).lineLimit(1).truncationMode(.tail)
+          Spacer(minLength: 0)
+          Text(r.meta).lineLimit(1).fixedSize()
+        }
+        .font(.system(size: 11)).foregroundColor(.secondary).padding(.leading, 14)
       }
       if !r.actions.isEmpty, let runner { NeedActionsView(actions: r.actions, row: r, runner: runner).padding(.leading, 14).padding(.top, 3) }
     }

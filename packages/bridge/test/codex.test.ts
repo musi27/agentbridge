@@ -253,3 +253,18 @@ test('invite notice: only a Codex invitee is asked for the display copies (about
   const cl = accept(inviteNotice({ facts, conversationId: 'c', autoModeWarning: false, dontAsk: false }));
   assert.equal(cl, 'To accept, call bridge_confirm with: approval_id=01JABCDEFGHJKMNPQRSTVWXYZ0, kind=accept, peer=grok:researcher, direction=incoming, topic=<exactly as above>, turn_limit=12.');
 });
+
+test('add codex (0.4.7): a PermissionRequest hook for every tool but ours, short timeout, no lookahead in the matcher', () => {
+  const block = codexBlock('/n', '/r');
+  const section = block.split('[[hooks.PermissionRequest]]')[1]!.split('\n\n')[0]!;
+  const matcher = JSON.parse(/^matcher = (".*")$/m.exec(section)![1]!) as string;
+  assert.ok(!/\(\?[=!<]/.test(matcher), 'Rust regex has no lookaround');
+  const re = new RegExp(matcher);
+  assert.equal(re.test('mcp__agentbridge__bridge_confirm'), false);
+  assert.equal(re.test('mcp__agentbridge__bridge_send'), false);
+  for (const tool of ['Bash', 'apply_patch', 'Edit', 'Write', 'mcp__github__create_issue']) assert.ok(re.test(tool), tool);
+  assert.match(section, /^timeout = 2$/m);
+  assert.match(section, /--host=codex"$/m);
+  // the trust key is event:group:position, so adding this event leaves the trust of the other hooks as it was
+  assert.equal(block.split('[[hooks.PermissionRequest]]').length, 2);
+});

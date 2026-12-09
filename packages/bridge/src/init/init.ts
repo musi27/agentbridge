@@ -130,9 +130,13 @@ export async function runInit(deps: InitDeps, o: InitOptions = {}): Promise<Init
     step({ id: 'claude_code', ok: false, detail: `\`claude\` not found (${(e as Error).message})`, fix: 'install Claude Code and make sure `claude` is on PATH' }, deps, steps);
   }
 
-  // 2. plugin from the in-repo marketplace, user scope
+  // 2. plugin from the in-repo marketplace, user scope. On an upgrade both `marketplace add` and `plugin install` only
+  // say "already": Claude Code keeps the version it recorded at the first install (and older Claude Code versions run
+  // the copy cached under it), so an installed plugin is refreshed with `marketplace update` + `plugin update`.
   const addCmd = deps.marketplace ? ['plugin', 'marketplace', 'add', deps.marketplace] : null;
   const installCmd = ['plugin', 'install', PLUGIN_ID, '--scope', 'user'];
+  const refreshCmd = ['plugin', 'marketplace', 'update', MARKETPLACE_NAME];
+  const updateCmd = ['plugin', 'update', PLUGIN_ID, '--scope', 'user'];
   const shown = (a: string[]): string => `claude ${a.map((x) => (/[\s"']/.test(x) ? JSON.stringify(x) : x)).join(' ')}`;
   if (o.skipPlugin) step({ id: 'plugin', ok: true, skipped: true, detail: 'plugin install skipped (--skip-plugin)' }, deps, steps);
   else if (!addCmd) step({ id: 'plugin', ok: false, detail: 'could not find the agentbridge plugin marketplace', fix: `${shown(['plugin', 'marketplace', 'add', '<path to the agentbridge repo>'])} && ${shown(installCmd)}` }, deps, steps);
@@ -142,8 +146,24 @@ export async function runInit(deps: InitDeps, o: InitOptions = {}): Promise<Init
       const already = /already/i.test(`${a.stdout}${a.stderr}`);
       if (a.code !== 0 && !already) throw new Error((a.stderr || a.stdout).trim().slice(0, 200) || `exit ${a.code}`);
       const i = await deps.claude(installCmd);
-      if (i.code !== 0 && !/already/i.test(`${i.stdout}${i.stderr}`)) throw new Error((i.stderr || i.stdout).trim().slice(0, 200) || `exit ${i.code}`);
-      step({ id: 'plugin', ok: true, detail: `plugin ${PLUGIN_ID} installed (user scope); restart open Claude Code sessions to load it` }, deps, steps);
+      const installed = /already/i.test(`${i.stdout}${i.stderr}`);
+      if (i.code !== 0 && !installed) throw new Error((i.stderr || i.stdout).trim().slice(0, 200) || `exit ${i.code}`);
+      if (!installed) step({ id: 'plugin', ok: true, detail: `plugin ${PLUGIN_ID} installed (user scope); restart open Claude Code sessions to load it` }, deps, steps);
+      else {
+        try {
+          // a local folder marketplace is read in place, but one from GitHub must be fetched before `plugin update` sees the new version
+          if (already) {
+            const m = await deps.claude(refreshCmd);
+            if (m.code !== 0) throw new Error((m.stderr || m.stdout).trim().slice(0, 200) || `exit ${m.code}`);
+          }
+          const u = await deps.claude(updateCmd);
+          if (u.code !== 0) throw new Error((u.stderr || u.stdout).trim().slice(0, 200) || `exit ${u.code}`);
+          const moved = /from (\S+) to (\S+?)\.?(?:\s|$)/i.exec(`${u.stdout}${u.stderr}`);
+          step({ id: 'plugin', ok: true, detail: moved ? `plugin ${PLUGIN_ID} updated from ${moved[1]} to ${moved[2]} (user scope); restart open Claude Code sessions to load it` : `plugin ${PLUGIN_ID} already installed and up to date (user scope)` }, deps, steps);
+        } catch (e) {
+          step({ id: 'plugin', ok: false, detail: `plugin update failed: ${(e as Error).message}`, fix: `${already ? `${shown(refreshCmd)} && ` : ''}${shown(updateCmd)}` }, deps, steps);
+        }
+      }
     } catch (e) {
       step({ id: 'plugin', ok: false, detail: `plugin install failed: ${(e as Error).message}`, fix: `${shown(addCmd)} && ${shown(installCmd)}` }, deps, steps);
     }
@@ -349,7 +369,7 @@ export async function runInit(deps: InitDeps, o: InitOptions = {}): Promise<Init
   if (deps.refreshCodex) {
     try {
       const c = deps.refreshCodex();
-      if (c) step({ id: 'codex', ok: c.ok, detail: c.changed ? `${c.message}; restart open Codex sessions to load it` : c.message, ...(c.ok ? {} : { fix: 'agentbridge add codex' }) }, deps, steps);
+      if (c) step({ id: 'codex', ok: c.ok, detail: c.changed ? `${c.message}; restart open Codex sessions to load it, and trust any new "agentbridge: …" hook in Codex's /hooks` : c.message, ...(c.ok ? {} : { fix: 'agentbridge add codex' }) }, deps, steps);
     } catch (e) {
       step({ id: 'codex', ok: false, detail: `could not refresh the Codex setup: ${(e as Error).message}`, fix: 'agentbridge add codex' }, deps, steps);
     }

@@ -50,7 +50,7 @@ export const CODEX_SESSION_TOOL = 'codex_session';
 
 /** Hook → bridge (unauthenticated; bridge verifies the socket peer is a child of claude_pid, §10). */
 const zSessionEvent = z.object({
-  event: z.enum(['start', 'end', 'state']),
+  event: z.enum(['start', 'end', 'state', 'prompt']),
   host: z.enum(HOST_AGENTS).optional(), // default claude; codex asks for the standing instruction in the result (§11a)
   claude_pid: z.number().int().positive(),
   session_id: z.string().regex(SESSION_ID_RE),
@@ -60,6 +60,10 @@ const zSessionEvent = z.object({
   transcript_path: z.string().optional(),
   cwd: z.string().optional(),
   place: zPlace, // Codex, event=start: its MCP server doesn't get the terminal's variables
+  // event=prompt (0.4.7): the session waits at its own permission prompt (read-only row in "Needs you"; nothing answers it).
+  // Untrusted text: the bridge cleans it again and keeps it in memory only. asked_at: when the hook started (ms).
+  // agent_id: a Claude Code subagent's prompt (its row is checked against the subagent's own transcript).
+  permission_prompt: z.object({ tool: z.string().max(200), summary: z.string().max(800), asked_at: z.number().int().nonnegative(), agent_id: z.string().regex(/^[A-Za-z0-9_-]{1,64}$/).optional() }).optional(),
 });
 
 /** Plugin MCP server → bridge. */

@@ -6,7 +6,7 @@ It is open source (MIT): a small background service on your Mac (the **bridge**)
 
 ![A shop page shows the wrong price. Claude Code asks Codex what changed in the API, you approve the conversation in the menu bar, Codex answers, and Claude Code fixes the price.](docs/images/readme-demo.gif)
 
-> **Status: v0.4.6 (macOS only).** Commands and names may still change before 1.0.
+> **Status: v0.4.7 (macOS only).** Commands and names may still change before 1.0.
 > [SPEC.md](SPEC.md) is the design and threat model.
 
 **Not affiliated with xAI, SpaceX Super Intelligence (SpaceXSI), Cursor (Anysphere), Anthropic or OpenAI.** agentbridge is an
@@ -139,7 +139,8 @@ agentbridge init
 10. runs `agentbridge doctor` and prints a first try and the command to connect a Grok bot
 
 Running `init` again only writes what changed. It also restarts the bridge if the running one is another version
-(see [Upgrade](#upgrade)), and refreshes the Codex CLI setup if you added it. Options:
+(see [Upgrade](#upgrade)), updates the Claude Code plugin to the installed version, and refreshes the Codex CLI setup if
+you added it. Options:
 
 | Option | Effect |
 |---|---|
@@ -216,7 +217,9 @@ The full list is in [SPEC.md §14](SPEC.md#14-cli). For problems, see [docs/trou
 `AgentBridge.app` puts an icon in the menu bar: the AgentBridge mark, with a coral count when something waits on you.
 Click it for:
 
-- **Needs you**, pinned at the top: requests waiting for your answer, and messages held until you type in a session. Click a
+- **Needs you**, pinned at the top: requests waiting for your answer, messages held until you type in a session, and
+  Claude Code or Codex sessions waiting at their own permission prompt (the tool, a short line about the command or file,
+  and how long it has waited). Those you answer in the session itself: the menu bar only shows them. Click a
   request to see who asks, the topic and the turn limit, then **Approve…** (Touch ID) or **Decline**. While the panel
   runs with notifications on, sessions leave the question to it and a notification tells you; to answer in the session
   instead, tell the agent so.
@@ -266,7 +269,9 @@ agentbridge init
 
 `npm install -g` replaces the files, but the bridge that is already running keeps the old code until it restarts.
 `init` notices that the running bridge is another version and restarts it. It keeps your settings, identity and
-conversations; approvals that were still pending expire and the requester is told.
+conversations; approvals that were still pending expire and the requester is told. It also runs
+`claude plugin update agentbridge@agentbridge`, so `claude plugin list` shows the new plugin version (before 0.4.7 it
+kept the version of the first install).
 
 Then restart open Claude Code sessions (or run `/reload-plugins` in each) and open Codex sessions, so they load the new
 plugin. New sessions get it automatically. Check with:

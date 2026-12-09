@@ -271,6 +271,37 @@ uses no macOS Automation permission.
   your sessions. The Claude app also shows another session when the one asked for was archived or deleted. Check which
   session you are in before you answer.
 
+### A session's own permission prompts in "Needs you"
+
+From 0.4.7, a Claude Code or Codex session waiting at its own permission prompt (a shell command, a file edit) shows as a
+read-only row in "Needs you". Only the session itself can answer it.
+
+- **The hook never answers.** A `PermissionRequest` hook reports the prompt to the bridge and prints nothing. Claude Code
+  and Codex then show their own prompt exactly as before; this was checked by hand on Claude Code 2.1.336 and Codex
+  0.171.0, also with a hook that timed out, crashed or printed garbage. The hook always exits 0. Codex reads exit code 2
+  from a `PermissionRequest` hook as "deny", and Claude Code does not read it as a decision. No program answers a prompt
+  in place of a human.
+- **agentbridge's own prompts stay out.** The hook's matcher leaves out agentbridge's tools (`mcp__plugin_agentbridge_…`
+  in Claude Code, `mcp__agentbridge__…` in Codex), and the hook checks the name again, so `bridge_confirm` never reaches it.
+- **Fast or nothing.** The hook gives the bridge 300 ms and stops itself after 900 ms. When the bridge is down it reports
+  nothing and never starts it. Codex waits for the hook before it shows its prompt, so this delay is the only effect.
+- **The text is untrusted.** The tool's input comes from the model, or from whatever it read. Only the tool's name and a
+  short summary leave the hook: the command, a file's name or a web host. MCP tools show only their name, never their
+  arguments. Escape sequences, controls, bidi and zero-width characters are removed, fullwidth look-alikes are folded
+  (NFKC), values after words like `token=` or `--password`, passwords in `scheme://user:password@host`, `mysql -p…` and
+  `sshpass -p`, and well-known token shapes (`sk-…`, `ghp_…`, `github_pat_…`, `xox?-…`, `AKIA…`) are masked as `•••`
+  (best effort), and the summary is cut to 160
+  characters. The bridge cleans it again, because the hook is not trusted either. A summary can still be misleading:
+  the session's own prompt is what you answer.
+- **Nothing is kept.** The bridge holds a waiting prompt in memory only, never in its database or logs, and forgets it
+  when the prompt is answered, the session moves on, the bridge restarts, or after 12 hours.
+- **Never in Touch ID or a notification.** The rows have no buttons, so no privileged command runs for them, and the menu
+  bar posts no notification for them (Claude Code and Codex notify on their own).
+- **Limits.** A program running as you can send the bridge a false prompt for its own session, which only adds a row. No
+  hook runs when you answer, so a row clears from the session's transcript: in Claude Code an approved tool keeps its row
+  until it finishes (Claude Code writes nothing in between); in Codex it goes within about 10 seconds. A tool call that
+  runs alongside and finishes first doesn't clear it: the row stays while any call in the transcript's tail has no result.
+
 ### Continuing a paused group from the menu bar
 
 A group that a Grok bot started pauses after `limits.group_pause_after` messages in a row, and no agent can continue

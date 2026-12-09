@@ -33,6 +33,9 @@ Problems connecting a Grok bot are covered in [setup-grok.md](setup-grok.md#trou
 - [Relay offline or slow](#relay-offline-or-slow)
 - [Touch ID is unavailable](#touch-id-is-unavailable)
 - [The bridge stopped all conversations (policy tamper)](#the-bridge-stopped-all-conversations-policy-tamper)
+- [A permission prompt doesn't show in "Needs you"](#a-permission-prompt-doesnt-show-in-needs-you)
+- [A permission prompt row stays after I answered](#a-permission-prompt-row-stays-after-i-answered)
+- [Codex prints "Hook failed: timed out" before a prompt](#codex-prints-hook-failed-timed-out-before-a-prompt)
 - [Uninstall](#uninstall)
 
 ## A Claude session doesn't receive messages (`recipient_unreachable`)
@@ -320,6 +323,38 @@ The panel shows "agentbridge isn't running" while the bridge is down and reconne
 agentbridge" means the CLI speaks a newer status format than the panel: run `agentbridge init` after
 `npm install -g @musi27/agentbridge` so both come from the same release.
 
+## A permission prompt doesn't show in "Needs you"
+
+From 0.4.7, a Claude Code or Codex session waiting at its own permission prompt shows in "Needs you". If one doesn't:
+
+- **The session started before the upgrade.** Restart it, so it loads the new hook.
+- **Codex: the hook isn't trusted yet.** Run `/hooks` and trust "agentbridge: show prompt in Needs you". Until then Codex
+  skips it; the prompt itself works as always.
+- **It's agentbridge's own prompt.** A request to talk to another agent (`bridge_confirm`) is an approval row, not a
+  permission prompt row.
+- **There is no prompt.** In auto mode, `acceptEdits` and similar modes the session doesn't ask for everything, so there is
+  nothing to show.
+
+## A permission prompt row stays after I answered
+
+You always answer in the session itself; the menu bar has no buttons for these rows. Neither Claude Code nor Codex tells
+the bridge when you say yes, so a row goes when the session's transcript shows the answered tool call, or at the latest
+when the turn ends:
+
+- **Claude Code:** after "yes" the row stays until the tool finishes. An approved `npm test` that runs for three minutes
+  keeps its row, and the coral count, for three minutes. Claude Code writes nothing between your answer and the tool's
+  result. "No" and Esc clear it at once.
+- **Codex:** the row goes within about 10 seconds of "yes", when Codex writes the first output of the command.
+- **A background subagent's prompt** has its own row, which stays after the main turn ends and goes when the subagent's
+  own transcript shows the answer.
+
+## Codex prints "Hook failed: timed out" before a prompt
+
+Codex waits for its PermissionRequest hooks before it shows a prompt. agentbridge's hook takes about 50 ms (measured on an
+Apple M5) and stops itself after 900 ms, well inside its 2-second limit. On a very busy Mac a cold Node start can take
+longer: Codex then prints "Hook failed: timed out" and shows its prompt as usual, and that prompt has no row in "Needs
+you". Nothing else changes. If it happens often, check what is loading the Mac (`top -o cpu`).
+
 ## Uninstall
 
 `agentbridge uninstall` removes the plugin, the launchd agent, the menu-bar panel's login item and the deny rules, and stops the bridge; add
@@ -398,7 +433,7 @@ yourself:
 **Cause.** Codex hasn't run the agentbridge hooks. Codex runs only hooks you've trusted, and without them the bridge
 never learns the Codex session id that `codex queue` needs.
 
-**Fix.** In Codex, run `/hooks` and trust the 6 "agentbridge: …" hooks (see
+**Fix.** In Codex, run `/hooks` and trust the 7 "agentbridge: …" hooks (see
 [Connect Codex CLI sessions](setup-codex.md#set-up), step 3), then start a new session. Hooks marked **modified** need
 trusting again too: that happens after an upgrade that changes them, or if you changed agentbridge's install location
 and ran `agentbridge add codex` again.

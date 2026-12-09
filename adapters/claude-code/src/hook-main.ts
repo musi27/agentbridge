@@ -13,12 +13,15 @@ const exit = (): never => {
 
 const host = process.argv.includes('--host=codex') ? 'codex' : 'claude';
 // never hold the host up, whatever happens; a Codex SessionStart may wait for the standing instruction (§11a)
-const hardStop = setTimeout(exit, host === 'codex' ? CODEX_START_TIMEOUT_MS + 1500 : 900);
+let hardStop = setTimeout(exit, host === 'codex' ? CODEX_START_TIMEOUT_MS + 1500 : 900);
 let stdin = '';
 try {
   process.stdin.setEncoding('utf8');
   for await (const chunk of process.stdin) stdin += chunk as string;
-  const out = await runHook(stdin, { host });
+  // only a Codex SessionStart may wait long; Codex holds its own permission prompt until a PermissionRequest hook exits
+  if (host === 'codex' && !/"hook_event_name"\s*:\s*"SessionStart"/.test(stdin)) { clearTimeout(hardStop); hardStop = setTimeout(exit, 900); }
+  // the process started when the host asked: a prompt answered at once is newer than this in the transcript
+  const out = await runHook(stdin, { host, askedAt: performance.timeOrigin });
   if (out) process.stdout.write(out + '\n');
 } catch {
   // swallow: hooks must not fail the session

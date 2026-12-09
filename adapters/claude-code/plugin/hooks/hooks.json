@@ -1,10 +1,11 @@
 {
-  "description": "agentbridge: report session lifecycle and permission mode to the local bridge (never blocks; < 1 s).",
+  "description": "agentbridge: report session lifecycle, permission mode and waiting permission prompts to the local bridge (never answers a prompt, never blocks; < 1 s).",
   "hooks": {
     "SessionStart": [ { "hooks": [ { "type": "command", "command": "node \"${CLAUDE_PLUGIN_ROOT}/runtime/hook.mjs\"", "timeout": 3 } ] } ],
     "SessionEnd": [ { "hooks": [ { "type": "command", "command": "node \"${CLAUDE_PLUGIN_ROOT}/runtime/hook.mjs\"", "timeout": 3 } ] } ],
     "UserPromptSubmit": [ { "hooks": [ { "type": "command", "command": "node \"${CLAUDE_PLUGIN_ROOT}/runtime/hook.mjs\"", "timeout": 3 } ] } ],
     "PreToolUse": [ { "matcher": "mcp__plugin_agentbridge_.*", "hooks": [ { "type": "command", "command": "node \"${CLAUDE_PLUGIN_ROOT}/runtime/hook.mjs\"", "timeout": 3 } ] } ],
+    "PermissionRequest": [ { "matcher": "^(?:[^m]|m[^c]|mc[^p]|mcp[^_]|mcp_[^_]|mcp__[^p]|mcp__p[^l]|mcp__pl[^u]|mcp__plu[^g]|mcp__plug[^i]|mcp__plugi[^n]|mcp__plugin[^_]|mcp__plugin_[^a]|mcp__plugin_a[^g]|mcp__plugin_ag[^e]|mcp__plugin_age[^n]|mcp__plugin_agen[^t]|mcp__plugin_agent[^b]|mcp__plugin_agentb[^r]|mcp__plugin_agentbr[^i]|mcp__plugin_agentbri[^d]|mcp__plugin_agentbrid[^g]|mcp__plugin_agentbridg[^e]|mcp__plugin_agentbridge[^_])", "hooks": [ { "type": "command", "command": "node \"${CLAUDE_PLUGIN_ROOT}/runtime/hook.mjs\"", "timeout": 2 } ] } ],
     "Stop": [ { "hooks": [ { "type": "command", "command": "node \"${CLAUDE_PLUGIN_ROOT}/runtime/hook.mjs\"", "timeout": 3 } ] } ]
   }
 }

@@ -8,22 +8,27 @@ import { LIMITS } from '@agentbridge/protocol';
 export type TurnPhase = 'working' | 'idle';
 export interface TurnState { state: TurnPhase; since: number }
 /** `run`: the agent did something; `tool`: it called a tool that hasn't answered yet; `end`: the turn was cut short or ended. */
-interface Step { kind: 'run' | 'tool' | 'end'; at: number }
+export interface Step { kind: 'run' | 'tool' | 'end'; at: number }
 /** `at`: the last thing that set the state. `since` can be older: a prompt sent while a turn runs doesn't restart its time. */
 interface Entry extends TurnState { at: number; transcript: string | null; size: number; step: Step | null }
 
 const TAIL_BYTES = 64 * 1024;
 const INTERRUPTED = new Set(['[Request interrupted by user]', '[Request interrupted by user for tool use]']);
 
-interface Block { type?: unknown; text?: unknown }
-interface Line { type?: unknown; timestamp?: unknown; isSidechain?: unknown; isApiErrorMessage?: unknown; message?: { content?: unknown; model?: unknown } | null; payload?: { type?: unknown } | null }
+interface Block { type?: unknown; text?: unknown; id?: unknown; tool_use_id?: unknown }
+interface Line { type?: unknown; timestamp?: unknown; isSidechain?: unknown; isApiErrorMessage?: unknown; message?: { content?: unknown; model?: unknown } | null; payload?: { type?: unknown; call_id?: unknown } | null }
 
-function stepKind(r: Line): Step['kind'] | null {
+/** `codexTools`: also read Codex's tool calls and their outputs (`response_item`), for permission prompts (0.4.7). */
+function stepKind(r: Line, codexTools = false, sidechain = false): Step['kind'] | null {
+  if (codexTools && r.type === 'response_item') {
+    const t = r.payload?.type;
+    return t === 'function_call' || t === 'custom_tool_call' ? 'tool' : t === 'function_call_output' || t === 'custom_tool_call_output' ? 'run' : null;
+  }
   if (r.type === 'event_msg') { // Codex; a turn that fails writes task_complete and runs no Stop hook
     const t = r.payload?.type;
     return t === 'task_started' ? 'run' : t === 'turn_aborted' || t === 'task_complete' ? 'end' : null;
   }
-  if (r.isSidechain === true) return null; // a subagent's
+  if (r.isSidechain === true && !sidechain) return null; // a subagent's
   const c = r.message?.content; const blocks = (Array.isArray(c) ? c : []) as Array<Block | null>;
   if (r.type === 'assistant') {
     if (r.isApiErrorMessage === true) return 'end';
@@ -39,19 +44,48 @@ function stepKind(r: Line): Step['kind'] | null {
  * The last step in a transcript, or null when its tail has none. The formats are undocumented: a changed one only means
  * that the hooks alone decide, and that a turn cut short looks like it still runs until `turnSilentMs`.
  */
-function lastStep(path: string): Step | null {
+export function lastStep(path: string, codexTools = false): Step | null {
   let fd: number | null = null;
   try {
     const size = statSync(path).size; const len = Math.min(size, TAIL_BYTES); const buf = Buffer.alloc(len);
     fd = openSync(path, 'r'); readSync(fd, buf, 0, len, size - len);
     for (const text of buf.toString('utf8').split('\n').reverse()) {
       let r: Line; try { r = JSON.parse(text) as Line; } catch { continue; } // empty, or cut by the tail window
-      const kind = r && stepKind(r); if (!kind) continue;
+      const kind = r && stepKind(r, codexTools); if (!kind) continue;
       const at = typeof r.timestamp === 'string' ? Date.parse(r.timestamp) : NaN;
       return Number.isNaN(at) ? null : { kind, at };
     }
   } catch { /* no transcript */ } finally { if (fd !== null) try { closeSync(fd); } catch { /* ignore */ } }
   return null;
+}
+
+/** A transcript's tail for a permission prompt (0.4.7): the time of its last step, and how many tool calls in it have
+ *  no result yet. A call that waits at a prompt has none, so `open` > 0 means a prompt may still wait even when another
+ *  call (run in parallel) answered later. A turn cut short or ended closes every call. Only kinds, ids and times are
+ *  read, never text. `sidechain`: a subagent's own transcript, whose lines are all marked as one. */
+export interface Calls { at: number; open: number }
+export function callState(path: string, codexTools: boolean, sidechain = false): Calls | null {
+  let fd: number | null = null; let at: number | null = null; const open = new Set<string>();
+  try {
+    const size = statSync(path).size; const len = Math.min(size, TAIL_BYTES); const buf = Buffer.alloc(len);
+    fd = openSync(path, 'r'); readSync(fd, buf, 0, len, size - len);
+    for (const text of buf.toString('utf8').split('\n')) {
+      let r: Line; try { r = JSON.parse(text) as Line; } catch { continue; } // empty, or cut by the tail window
+      const kind = r && stepKind(r, codexTools, sidechain); if (!kind) continue;
+      if (kind === 'end') open.clear();
+      else if (r.type === 'response_item') {
+        const id = r.payload?.call_id; if (typeof id === 'string') { if (kind === 'tool') open.add(id); else open.delete(id); }
+      } else {
+        const c = r.message?.content;
+        for (const b of (Array.isArray(c) ? c : []) as Array<Block | null>) {
+          if (b?.type === 'tool_use' && typeof b.id === 'string') open.add(b.id);
+          else if (b?.type === 'tool_result' && typeof b.tool_use_id === 'string') open.delete(b.tool_use_id);
+        }
+      }
+      const t = typeof r.timestamp === 'string' ? Date.parse(r.timestamp) : NaN; if (!Number.isNaN(t)) at = t;
+    }
+  } catch { /* no transcript */ } finally { if (fd !== null) try { closeSync(fd); } catch { /* ignore */ } }
+  return at === null ? null : { at, open: open.size };
 }
 
 /** Turn states by host process and session, so an event never marks the same session in another terminal. In memory only. */

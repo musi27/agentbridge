@@ -82,6 +82,30 @@ var LIMITS = {
   standingInstructionChars: 4e3
 };
 
+// ../../packages/protocol/src/sanitize.ts
+var ANSI_RE = /\u001b\[[0-?]*[ -/]*[@-~]|\u001b\][^\u0007\u001b]*(?:\u0007|\u001b\\)|\u001b[@-Z\\-_]/g;
+var PROMPT_DROP_RE = /[\p{Cc}\p{Cf}\p{Co}\p{Cs}]/gu;
+var SECRET_RES = [
+  // well-known token shapes, wherever they appear (OpenAI/Anthropic, GitHub, Slack, AWS key id, GitLab, Google)
+  [/\b(?:sk-[A-Za-z0-9_-]{16,}|gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|xox[abprs]-[A-Za-z0-9-]{10,}|A[KS]IA[0-9A-Z]{16}|glpat-[A-Za-z0-9_-]{20,}|AIza[0-9A-Za-z_-]{35})/g, "•••"],
+  // scheme://user:password@host
+  [/\b([a-z][a-z0-9+.-]*:\/\/[^\s/:@]*:)[^\s/@]+@/gi, "$1•••@"],
+  [/(authorization\s*:\s*(?:token|digest)\s+)[^\s"']+/gi, "$1•••"],
+  [/\b(bearer|basic)\s+[A-Za-z0-9._~+/=-]{8,}/gi, "$1 •••"],
+  // a password glued to its flag: mysql -pSECRET (mysqldump, mysqladmin, mariadb), sshpass -p SECRET
+  [/(\b(?:mysql|mysqldump|mysqladmin|mariadb(?:-dump)?)\b[^|;&]*?\s-p)("[^"]*"|'[^']*'|[^\s"']+)/gi, "$1•••"],
+  [/(\bsshpass\s+-p\s*)("[^"]*"|'[^']*'|\S+)/gi, "$1•••"],
+  [/([A-Za-z0-9_.-]*(?:token|secret|passw(?:or)?d|pwd|api[_-]?key|credential|auth)s?["']?\s*[:=]\s*)("[^"]*"|'[^']*'|[^\s"']+)/gi, "$1•••"],
+  [/((?:^|\s)--?[A-Za-z0-9_-]*(?:token|secret|passw(?:or)?d|api[_-]?key)s?\s+)("[^"]*"|'[^']*'|\S+)/gi, "$1•••"]
+];
+function sanitizePromptText(s, max) {
+  if (typeof s !== "string" || max <= 0) return "";
+  const flat = s.slice(0, Math.max(256, max * 8)).replace(ANSI_RE, "").normalize("NFKC").replace(/\s+/gu, " ").replace(PROMPT_DROP_RE, "");
+  const clean = SECRET_RES.reduce((acc, [re, to]) => acc.replace(re, to), flat).replace(/ {2,}/g, " ").trim();
+  const cps = Array.from(clean);
+  return cps.length <= max ? clean : cps.slice(0, max - 1).join("").trimEnd() + "…";
+}
+
 // ../../packages/protocol/src/setup-marker.ts
 var SETUP_MARKER_FILE = "setup.lock";
 var SETUP_MARKER_STALE_MS = 5 * 6e4;
@@ -334,24 +358,69 @@ function startBridgeDetached(cli, env = process.env) {
 }
 
 // src/version.ts
-var PLUGIN_VERSION = "0.4.6";
+var PLUGIN_VERSION = "0.4.7";
 var PLUGIN_NAME = "agentbridge";
 var MCP_SERVER_NAME = "agentbridge";
 var TOOL_NAME_PREFIX = `mcp__plugin_${PLUGIN_NAME}_${MCP_SERVER_NAME}__`;
+
+// src/prompt-summary.ts
+var PROMPT_TOOL_CHARS = 60;
+var PROMPT_SUMMARY_CHARS = 160;
+var OWN_TOOL_PREFIXES = [TOOL_NAME_PREFIX.replace(/agentbridge__$/, ""), "mcp__agentbridge__"];
+function isOwnTool(name) {
+  return OWN_TOOL_PREFIXES.some((p) => name.startsWith(p));
+}
+var str = (v) => typeof v === "string" && v ? v : null;
+var lastSegment = (p) => p.replace(/\/+$/, "").split("/").pop() || p;
+function toolLabel(name) {
+  const m = /^mcp__(?:plugin_[^_]+_)?(.+?)__(.+)$/.exec(name);
+  return sanitizePromptText(m ? `${m[1]}: ${m[2]}` : name, PROMPT_TOOL_CHARS);
+}
+function patchFiles(patch) {
+  const files = [...patch.matchAll(/^\*\*\* (?:Add|Update|Delete) File: (.+)$/gm)].map((m) => lastSegment(m[1].trim()));
+  return files.length ? [...new Set(files)].join(", ") : null;
+}
+function promptSummary(tool, input) {
+  const i = input && typeof input === "object" ? input : {};
+  let s = null;
+  if (tool === "Bash" || tool === "shell" || tool === "exec_command" || tool === "local_shell") {
+    const c = i["command"] ?? i["cmd"];
+    s = Array.isArray(c) ? c.filter((x) => typeof x === "string").join(" ") : str(c);
+  } else if (tool === "apply_patch") {
+    const p = str(i["command"]) ?? str(i["patch"]) ?? str(i["input"]);
+    s = p ? patchFiles(p) : null;
+  } else if (["Edit", "MultiEdit", "Write", "Read", "NotebookEdit"].includes(tool)) {
+    const p = str(i["file_path"]) ?? str(i["notebook_path"]) ?? str(i["path"]);
+    s = p ? lastSegment(p) : null;
+  } else if (tool === "WebFetch") {
+    try {
+      s = new URL(str(i["url"]) ?? "").host || null;
+    } catch {
+      s = null;
+    }
+  } else if (tool === "WebSearch") s = str(i["query"]);
+  else if (tool === "Glob" || tool === "Grep") s = str(i["pattern"]);
+  else if (tool === "Task" || tool === "Agent") s = str(i["description"]);
+  else if (tool === "Skill") s = str(i["skill"]) ?? str(i["command"]);
+  return s ? sanitizePromptText(s, PROMPT_SUMMARY_CHARS) : "";
+}
 
 // src/hook.ts
 var SOURCES = ["startup", "resume", "clear", "compact", "fork"];
 var HOOK_IPC_PROTOCOL = 1;
 var HOOK_PERMISSION_MODES = ["default", "plan", "acceptEdits", "auto", "dontAsk", "bypassPermissions", "unknown"];
 var STATE_EVENTS = /* @__PURE__ */ new Set(["UserPromptSubmit", "PreToolUse", "Stop"]);
-function buildSessionEvent(input, claudePid, host2 = "claude") {
+function buildSessionEvent(input, claudePid, host2 = "claude", now = Date.now()) {
   const name = input.hook_event_name;
   if (typeof input.session_id !== "string" || !input.session_id || !Number.isInteger(claudePid) || claudePid <= 0) return null;
   let event;
   if (name === "SessionStart") event = "start";
   else if (name === "SessionEnd") event = "end";
   else if (name && STATE_EVENTS.has(name)) event = "state";
-  else return null;
+  else if (name === "PermissionRequest") {
+    if (typeof input.tool_name !== "string" || !input.tool_name || isOwnTool(input.tool_name)) return null;
+    event = "prompt";
+  } else return null;
   const p = { event, claude_pid: claudePid, session_id: input.session_id, ...host2 === "codex" ? { host: host2 } : {} };
   if (event === "start" && SOURCES.includes(input.source ?? "")) p.source = input.source;
   if (typeof input.permission_mode === "string") {
@@ -361,8 +430,13 @@ function buildSessionEvent(input, claudePid, host2 = "claude") {
   else if (name === "Stop") p.phase = "idle";
   if (typeof input.transcript_path === "string" && input.transcript_path) p.transcript_path = input.transcript_path;
   if (typeof input.cwd === "string" && input.cwd) p.cwd = input.cwd;
+  if (event === "prompt") {
+    p.permission_prompt = { tool: toolLabel(input.tool_name) || "?", summary: promptSummary(input.tool_name, input.tool_input), asked_at: Math.round(now) };
+    if (typeof input.agent_id === "string" && /^[A-Za-z0-9_-]{1,64}$/.test(input.agent_id)) p.permission_prompt.agent_id = input.agent_id;
+  }
   return p;
 }
+var PROMPT_EVENT_TIMEOUT_MS = 300;
 async function sendSessionEvent(socketPath, params, timeoutMs = 700, onContext) {
   const deadline = Date.now() + timeoutMs;
   const left = () => Math.max(1, deadline - Date.now());
@@ -397,8 +471,12 @@ async function runHook(stdin2, deps = {}) {
   if (!input || typeof input !== "object") return "";
   const env = deps.env ?? process.env;
   const host2 = deps.host ?? "claude";
-  const params = buildSessionEvent(input, deps.ppid ?? process.ppid, host2);
+  const params = buildSessionEvent(input, deps.ppid ?? process.ppid, host2, deps.askedAt);
   if (!params) return "";
+  if (params.event === "prompt") {
+    await sendSessionEvent(bridgeSocketPath(env), params, deps.eventTimeoutMs ?? PROMPT_EVENT_TIMEOUT_MS);
+    return "";
+  }
   if (host2 === "codex" && params.event === "start") {
     const place = sessionPlace(env, host2, runsIn(params.claude_pid));
     if (place) params.place = place;
@@ -444,7 +522,11 @@ var stdin = "";
 try {
   process.stdin.setEncoding("utf8");
   for await (const chunk of process.stdin) stdin += chunk;
-  const out = await runHook(stdin, { host });
+  if (host === "codex" && !/"hook_event_name"\s*:\s*"SessionStart"/.test(stdin)) {
+    clearTimeout(hardStop);
+    hardStop = setTimeout(exit, 900);
+  }
+  const out = await runHook(stdin, { host, askedAt: performance.timeOrigin });
   if (out) process.stdout.write(out + "\n");
 } catch {
 }

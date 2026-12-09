@@ -9,3 +9,4 @@ export type { EffectiveInbound, InboundValue, SettingsFiles, SettingsPathOptions
 export { bridgeSocketPath, agentbridgeHome, claudeConfigDir, userSettingsPath } from './paths.ts';
 export { PLUGIN_VERSION, PLUGIN_NAME, MCP_SERVER_NAME, TOOL_NAME_PREFIX } from './version.ts';
 export { inboxPayload } from './inbox.ts';
+export { notPrefixMatcher, isOwnTool, OWN_TOOL_PREFIXES } from './prompt-summary.ts';

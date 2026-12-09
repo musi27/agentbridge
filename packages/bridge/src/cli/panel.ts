@@ -12,7 +12,9 @@ export interface WatchStatus {
     // 0.4.2+: where the session runs, and whether `agentbridge open` can print its resume command
     place?: string | null; resumable?: boolean;
     // 0.4.3+: whether a turn runs, and since when
-    turn?: { state: 'working' | 'idle'; since: string } | null }>;
+    turn?: { state: 'working' | 'idle'; since: string } | null;
+    // 0.4.7+: the session waits at its own permission prompt (read-only: answered in the session, never here)
+    prompt?: { tool: string; summary: string; since: string } | null }>;
   auto_mode_sessions: string[];
   conversations: Record<string, number>;
   queued_deliveries: number;
@@ -54,7 +56,9 @@ export interface WaitingApproval { type: 'approval'; id: string; kind: string; p
 export interface WaitingDelivery { type: 'delivery'; participant: string; hold: string | null; count: number; text: string }
 /** A Grok-started group the loop guard paused: only the user continues it (M3), from the menu bar or `agentbridge resume`. */
 export interface WaitingGroupPaused { type: 'group_paused'; id: string; initiator: string; members: string[]; pausedAfter: number; held: number; pausedAt: string | null; text: string }
-export type WaitingRow = WaitingApproval | WaitingDelivery | WaitingGroupPaused;
+/** A Claude Code or Codex session waiting at its own permission prompt (0.4.7). Read-only: it is answered in the session. */
+export interface WaitingPrompt { type: 'prompt'; participant: string; tool: string; summary: string; since: string; waitedS: number; text: string }
+export type WaitingRow = WaitingApproval | WaitingDelivery | WaitingGroupPaused | WaitingPrompt;
 export interface ConversationView { id: string; a: string; b: string; topic: string; state: string; turnsUsed: number; turnLimit: number; queued: boolean; updatedAt: string; agoS: number }
 export interface AgentView { address: string; kind: string; title: string; mode: string; state: string; activity: AgentActivity; /** Since when it is working or idle; null for other activities. */ activitySince: string | null; shortId: string; folder: string }
 export interface NoticeView { at: string; agoS: number; title: string; body: string }
@@ -136,6 +140,14 @@ export function buildPanel(s: WatchStatus, o: { cliVersion: string; nowMs?: numb
       text: `continue it from AgentBridge in the menu bar, or: agentbridge resume ${id} (end it: agentbridge end ${id})` };
   });
 
+  const prompts: WaitingPrompt[] = s.participants
+    .filter((p) => p.prompt && p.state !== 'closed' && p.state !== 'gone')
+    .map((p) => {
+      const participant = plainText(p.address);
+      return { type: 'prompt' as const, participant, tool: plainText(p.prompt!.tool) || '?', summary: plainText(p.prompt!.summary), since: p.prompt!.since, waitedS: agoS(p.prompt!.since), text: `answer in ${participant} itself (agentbridge only shows it)` };
+    })
+    .sort((x, y) => (x.since < y.since ? -1 : x.since > y.since ? 1 : x.participant.localeCompare(y.participant)));
+
   const approvalFor = new Set(approvals.map((a) => a.participant));
   const inConv = new Set(conversations.filter((c) => c.state === 'active').flatMap((c) => [c.a, ...c.b.split(', ')]));
   const agents: AgentView[] = [];
@@ -156,7 +168,7 @@ export function buildPanel(s: WatchStatus, o: { cliVersion: string; nowMs?: numb
   const warnings: string[] = [];
   if (s.auto_mode_sessions.length) warnings.push(`auto mode (Claude Code may not ask before shell commands): ${s.auto_mode_sessions.map(plainText).join(', ')}`);
 
-  return { at: new Date(now).toISOString(), health, waiting: [...approvals, ...paused, ...deliveries], conversations, agents, closedCount, notices, warnings };
+  return { at: new Date(now).toISOString(), health, waiting: [...approvals, ...paused, ...prompts, ...deliveries], conversations, agents, closedCount, notices, warnings };
 }
 
 /** 75 → "1m", 3600 → "1h". */
@@ -207,6 +219,10 @@ export function renderPanel(v: PanelView, o: RenderOptions = {}): string[] {
     if (w.type === 'approval') {
       const who = w.kind === 'accept' ? `${w.peer} → ${w.participant}` : w.kind === 'start' ? `${w.participant} → ${w.peer}` : `${w.participant} ↔ ${w.peer}`;
       const t = ` ● ${w.kind}: ${who}   ${quote(w.topic)}${w.turnLimit !== null ? `  (${w.turnLimit} turns)` : ''}`;
+      line(t, `${yellow(' ●')}${t.slice(2)}`);
+      line(`   ${w.text}`, dim(`   ${w.text}`));
+    } else if (w.type === 'prompt') {
+      const t = ` ● ${w.participant} asks to use ${w.tool}${w.summary ? `: ${w.summary}` : ''}   (waiting ${duration(w.waitedS)})`;
       line(t, `${yellow(' ●')}${t.slice(2)}`);
       line(`   ${w.text}`, dim(`   ${w.text}`));
     } else if (w.type === 'group_paused') {

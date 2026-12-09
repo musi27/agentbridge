@@ -21,6 +21,7 @@ import { ApprovalStore, type Approval, type StartContext } from './approvals.ts'
 import * as N from './notices.ts';
 import { readSessionTitle, sessionBaseName } from './session-label.ts';
 import { TurnStates, type TurnPhase, type TurnState } from './turn-state.ts';
+import { PermissionPrompts, type PermissionPrompt } from './permission-prompts.ts';
 import { projectRoot } from './project.ts';
 import {
   canConfirm, canSend, checkExtend, checkInviteLimits, nextTurn, recipientMode, requesterMode, resolveAddress, resolveTurnLimit,
@@ -137,6 +138,8 @@ export class Engine {
   private readonly secrets = new Map<string, { participant_id: string; claude_pid: number; key: SessionKey; nonce: string; epoch: number }>();
   private readonly pidInfo = new Map<SessionKey, PidInfo>();
   private readonly turns = new TurnStates();
+  /** Sessions waiting at their own permission prompt (0.4.7): read-only "Needs you" rows, in memory only. */
+  private readonly prompts = new PermissionPrompts();
   private readonly pidWaiters = new Map<SessionKey, Array<() => void>>();
   private readonly linkWaiters = new Map<SessionKey, Array<() => void>>();
   private readonly localEpochs = new Map<string, number>();
@@ -242,6 +245,7 @@ export class Engine {
     }
     this.checkGone();
     this.turns.prune(new Set([...this.links.values()].map((l) => l.claude_pid)), now - 10 * 60_000);
+    this.prompts.prune(new Set([...this.links.values()].map((l) => l.claude_pid)));
     this.store.purgeIdem(now - LIMITS.idempotencyTtlMs);
     for (const [k, v] of this.dedup) if (now - v.at > LIMITS.grokDedupWindowMs) this.dedup.delete(k);
     for (const [k, v] of this.confirmed) if (now - v.at > LIMITS.approvalTimeoutMs) this.confirmed.delete(k);
@@ -329,8 +333,15 @@ export class Engine {
   }
 
   /** Hook → bridge (§10). The IPC layer has already checked the peer is a child of claude_pid (best effort). */
-  sessionEvent(e: { event: 'start' | 'end' | 'state'; claude_pid: number; shared_session?: string | undefined; session_id: string; source?: string | undefined; permission_mode?: PermissionMode | undefined; phase?: TurnPhase | undefined; transcript_path?: string | undefined; cwd?: string | undefined; place?: string | undefined }): void {
+  sessionEvent(e: { event: 'start' | 'end' | 'state' | 'prompt'; host?: 'claude' | 'codex' | undefined; claude_pid: number; shared_session?: string | undefined; session_id: string; source?: string | undefined; permission_mode?: PermissionMode | undefined; phase?: TurnPhase | undefined; transcript_path?: string | undefined; cwd?: string | undefined; place?: string | undefined; permission_prompt?: { tool: string; summary: string; asked_at: number; agent_id?: string | undefined } | undefined }): void {
     const now = this.clock.now(); const key = keyOf(e);
+    // a permission prompt waits (read-only row); any other event from the session means it was answered or left. A
+    // background subagent's prompt can outlive the main turn: only the session's start or end clears it here.
+    if (e.event === 'prompt' && e.permission_prompt) {
+      const transcript = e.transcript_path ?? this.turnTranscript(key, e.session_id); const agent = e.permission_prompt.agent_id ?? '';
+      this.prompts.set(e.claude_pid, e.session_id, e.permission_prompt, now, transcript, e.host === 'codex', agent);
+      if (!agent) this.turns.set(e.claude_pid, e.session_id, 'working', now, transcript); // a prompt means a turn runs
+    } else this.prompts.delete(e.claude_pid, e.session_id, e.event !== 'state');
     if (e.event === 'end') this.turns.delete(e.claude_pid, e.session_id);
     // compacting can happen inside a turn; every other start means no turn runs yet
     else if (e.phase || (e.event === 'start' && e.source !== 'compact')) this.turns.set(e.claude_pid, e.session_id, e.phase ?? 'idle', now, e.transcript_path ?? null);
@@ -380,6 +391,20 @@ export class Engine {
   turnOf(p: ParticipantRow): TurnState | null {
     const l = this.links.get(p.id);
     return l ? this.turns.get(l.claude_pid, p.session_id, this.clock.now()) : null;
+  }
+
+  /** The permission prompt this session waits at, for "Needs you" (read-only; the user answers in the session). */
+  promptOf(p: ParticipantRow): PermissionPrompt | null {
+    const l = this.links.get(p.id);
+    if (!l || p.state === 'closed' || p.state === 'gone') return null;
+    const turn = this.turns.get(l.claude_pid, p.session_id, this.clock.now());
+    return this.prompts.get(l.claude_pid, p.session_id, this.clock.now(), turn?.state === 'idle');
+  }
+
+  private turnTranscript(key: SessionKey, session: string): string | null {
+    const info = this.pidInfo.get(key);
+    if (info && info.session_id === session && info.transcript_path) return info.transcript_path;
+    return this.store.session(session)?.transcript_path ?? null;
   }
 
   private linkSession(p: ParticipantRow, key: SessionKey, sessionId: string, source: string, transcript: string | null, cwd: string | null): void {
