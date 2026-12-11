@@ -1,15 +1,11 @@
 node_modules/
 .env*
 !.env.example
-spikes/*/state/
-spikes/*/logs/
 .vercel/
 **/node_modules/
 **/.env*
 !**/.env.example
 **/.vercel/
-spikes/v4-deny/ran.log
-spikes/_workdir/
 .DS_Store
 .obsidian/
 dist/

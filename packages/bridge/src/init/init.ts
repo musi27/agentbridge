@@ -3,7 +3,7 @@
 //
 // Order: Claude Code → plugin → deny rules → crossSessionInbound → stop a running bridge → user presence (the one
 // Touch ID check that authorises the local policy writes below) → keychain (one item; warn before a prompt) → identity → relay → approval mode →
-// launchd agent → doctor → offer `add grok` → first try. Steps 6–9 hold the bridge lock (run/bridge.lock).
+// launchd agent → doctor → offer `add codex` and (optional) `add grok` → first try. Steps 6–9 hold the bridge lock (run/bridge.lock).
 import { AUTO_MODE_WARNING, LIMITS, allSecretNames, type ApprovalMode, type DoctorCheck, type PresenceChecker, type SecretStore } from '@agentbridge/protocol';
 import { installDenyRules, readEffectiveCrossSessionInbound, inboundFix, versionAtLeast, parseVersion, type SettingsPathOptions } from '@agentbridge/adapter-claude-code';
 import type { Policy } from '../policy/policy.ts';
@@ -388,10 +388,11 @@ export async function runInit(deps: InitDeps, o: InitOptions = {}): Promise<Init
     step({ id: 'doctor', ok: false, detail: `doctor could not run: ${(e as Error).message}`, fix: 'agentbridge doctor' }, deps, steps);
   }
 
-  // 12. offer Grok, 13. first try
+  // 12. offer Codex and (optionally) Grok, 13. first try
   deps.print([
     '',
-    'Connect a Grok bot (about 4 minutes): agentbridge add grok',
+    'Connect Codex CLI: agentbridge add codex',
+    'Optional: connect a Grok bot (about 4 minutes): agentbridge add grok',
     'First try: open a Claude Code session (restart it if it was open) and ask:',
     '  "use agentbridge to list the agents you can talk to"',
   ].join('\n'));

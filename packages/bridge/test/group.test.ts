@@ -1,4 +1,4 @@
-// Group conversations (§6.7, §7.4 E; docs/group-conversations-design.md, "C-minimal"): members table, one start
+// Group conversations (§6.7, §7.4 E): members table, one start
 // approval for the whole group, an accept per local member, partial starts (AP4), every message to every member (T3),
 // the L3 loop guard with resume R3, leaving, Grok members, transcripts and status.
 import { test } from 'node:test';

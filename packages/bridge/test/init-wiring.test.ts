@@ -141,7 +141,8 @@ test('init: fresh setup runs every step and writes only into the temp home', asy
     const pol = await (await w.deps.policy()).get();
     assert.equal(pol.transport.relay_url, 'https://relay.example.test');
     assert.equal(w.installs, 1);
-    assert.ok(w.lines.some((l) => /agentbridge add grok/.test(l)));
+    assert.ok(w.lines.some((l) => /^Connect Codex CLI: agentbridge add codex$/m.test(l)));
+    assert.ok(w.lines.some((l) => /^Optional: connect a Grok bot \(about 4 minutes\): agentbridge add grok$/m.test(l)));
     assert.ok(w.lines.some((l) => /First try/.test(l)));
   } finally { w.cleanup(); }
 });

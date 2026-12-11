@@ -77,7 +77,7 @@ export class NotificationUnavailableError extends Error {
  * when osascript fails (non-zero exit / timeout), which the bridge treats as "unshown". Exit 0 is
  * not proof the user saw it (Focus, Script Editor notifications off), so the bridge also keeps
  * must-act popups for the next CLI call. `launchd: 'defer'` restores the old behaviour (throw under
- * launchd). The guaranteed-delivery design is docs/notifications.md.
+ * launchd).
  */
 export class ContextAwareNotifier implements Notifier {
   readonly #inner: Notifier;
@@ -87,7 +87,7 @@ export class ContextAwareNotifier implements Notifier {
     this.#launchd = launchd;
   }
   async notify(n: { title: string; body: string; subtitle?: string }): Promise<void> {
-    if (this.#launchd) throw new NotificationUnavailableError('desktop notifications are not shown from the launchd agent (osascript cannot confirm display); see docs/notifications.md');
+    if (this.#launchd) throw new NotificationUnavailableError('desktop notifications are not shown from the launchd agent (osascript cannot confirm display)');
     await this.#inner.notify(n);
   }
 }

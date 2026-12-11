@@ -4,7 +4,7 @@ This is the design and threat model of agentbridge: what it protects, what it do
 approvals, framing, protocol, relay, CLI and storage work. It describes release **0.4.7**. Where the code and this
 document disagree, that is a bug in one of them.
 
-How-to guides (setup, Grok and Codex setup, security, troubleshooting, self-hosting, releasing) are in
+How-to guides (setup, Grok and Codex setup, security, troubleshooting, releasing) are in
 [docs/](docs/README.md).
 
 **License:** MIT
@@ -481,7 +481,7 @@ Structured JSON with separate fields for the message, transcript and notices (§
 **Where notices go:**
 - **Primary:** an `ab-notice` in the relevant live Claude session.
 - **Grok:** a field in the next delivery, or a **notice-only delivery** when no message is pending (§12.4).
-- **Desktop popup:** when the relevant Claude session is closed, when the user must act, or when there is no chat to land in. macOS: posted as AgentBridge through the helper, or with `osascript` when macOS doesn't show AgentBridge's notifications; also from the launchd agent ([docs/notifications.md](docs/notifications.md)). Linux `notify-send` → v1.1.
+- **Desktop popup:** when the relevant Claude session is closed, when the user must act, or when there is no chat to land in. macOS: posted as AgentBridge through the helper, or with `osascript` when macOS doesn't show AgentBridge's notifications; also from the launchd agent. Linux `notify-send` → v1.1.
 - **No notification service:** shown on the next CLI invocation.
 - **Everything:** log + `status`.
 
@@ -853,7 +853,7 @@ Repeat only for a new bot, a rotated key, a deleted or paused routine, or a rela
 - Vercel Functions (Node, Fluid compute) at `relay.musi.live`, with Upstash Redis over TCP (`ioredis`).
 - **Functions are pinned to the Redis region** (`regions: ["fra1"]` with Upstash Frankfurt). Measured: the default iad1 region with Redis in Frankfurt cost 6–7× the latency.
 - Small memory (`memory: 512`).
-- Self-hostable (`docs/self-hosting.md`).
+- Self-hostable ([packages/relay/README.md](packages/relay/README.md#run-and-deploy)).
 - Portable to Cloudflare Durable Objects.
 
 ### 13.2 Identity and connection
@@ -1010,7 +1010,7 @@ Repeat only for a new bot, a rotated key, a deleted or paused routine, or a rela
 2. Create the identity. Register with `relay.musi.live`, or a self-hosted relay.
 3. Choose the approval mode (global, changeable). Explain `auto` + allowlist. Explain that Claude Code's own **auto** permission mode weakens local protection (§8.4), and recommend default mode for sessions that talk to other agents.
 4. Set up user presence: the macOS LocalAuthentication helper.
-5. Offer `agentbridge add grok`.
+5. Offer `agentbridge add codex`, and optionally `agentbridge add grok`.
 6. Install the login service (a launchd agent).
 7. Run `doctor`. Print a first try.
 
@@ -1146,7 +1146,7 @@ agentbridge/
 ├── packages/{protocol,bridge,relay,presence}/   each with its own test/
 ├── adapters/{claude-code,grok-bot,fake}/
 ├── packaging/npm/     the published @musi27/agentbridge package
-├── docs/              setup, security, self-hosting, troubleshooting, releasing, release notes
+├── docs/              setup, security, troubleshooting, releasing, release notes
 ├── SPEC.md
 └── LICENSE (MIT)
 ```

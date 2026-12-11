@@ -1,4 +1,4 @@
-// Grok-started group conversations (§6.7, §7.4 F; docs/group-conversations-design.md section 7): a Grok bot names
+// Grok-started group conversations (§6.7, §7.4 F): a Grok bot names
 // several local agents, each accepts in its own prompt (AP4 partial start), the 4-agent cap and invite limits apply,
 // and the L3 loop guard pauses the group with no agent able to resume it: only the user continues it on the Mac, with
 // Touch ID (M3: `agentbridge resume`, the menu bar's Continue). The pause never blocks ending it.

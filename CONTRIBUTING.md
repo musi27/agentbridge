@@ -21,7 +21,7 @@ agentbridge/
 │   ├── claude-code/   Claude Code plugin: MCP server + hooks (@agentbridge/adapter-claude-code)
 │   ├── grok-bot/      Grok Bot adapter: delivery packing and webhook results (@agentbridge/adapter-grok)
 │   └── fake/          in-process fake adapter for tests (@agentbridge/adapter-fake)
-├── docs/              user docs, security, self-hosting, design notes
+├── docs/              user docs, security, troubleshooting, releasing
 ├── scripts/           repo tooling (the docs link check)
 ├── SPEC.md
 └── LICENSE            MIT
@@ -45,6 +45,28 @@ npm run check
 
 `npm run check` runs the TypeScript build (`tsc -b`), all tests, and the docs link check. It must pass before you
 open a pull request; CI runs the same command.
+
+## From source
+
+To develop agentbridge, build it from a clone:
+
+```bash
+git clone https://github.com/musi27/agentbridge.git
+```
+
+```bash
+cd agentbridge && npm ci && npm run build && npm run build:helper -w @agentbridge/presence
+```
+
+```bash
+alias agentbridge="node $PWD/packages/bridge/dist/cli/main.js"
+```
+
+```bash
+agentbridge init
+```
+
+`init` installs the Claude Code plugin from the clone's in-repo marketplace.
 
 ## Conventions
 

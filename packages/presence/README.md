@@ -32,8 +32,7 @@ macOS platform layer for the bridge. It implements the interfaces in
   - relay disconnected (M2)
   
   `launchd: 'defer'` is an opt-out: under launchd it throws instead of posting. Guaranteed
-  delivery and attribution come later with the `AgentBridge.app` design in
-  [docs/notifications.md](../../docs/notifications.md).
+  delivery and attribution are planned for later, through `AgentBridge.app`.
 
 Package exports carry the repo-wide `agentbridge-source` condition, which points at
 `src/index.ts`. Tests run with `node --conditions=agentbridge-source`.
@@ -54,7 +53,7 @@ The dev bundle is ad-hoc signed with the identifier `live.musi.agentbridge`. Bec
 executable runs from inside the bundle, macOS dialogs name it **"AgentBridge"** and show its icon:
 "AgentBridge is trying to ⟨reason⟩." The bridge always runs it by its full path
 (`DEFAULT_HELPER_PATH`); it is never opened with `open` or LaunchServices. It also hosts the agent panel
-(`AgentBridge panel`, below); notifications are meant to follow (docs/notifications.md).
+(`AgentBridge panel`, below); notifications are meant to follow.
 
 `AppIcon.icns` is committed. To regenerate it from the 1024 px master PNG:
 
@@ -329,8 +328,7 @@ With `--notify-only` it posts one notification after 5 s and nothing else.
     the owner confirmed it, and banners appear. Its per-app flags couldn't be read
     (`com.apple.ncprefs` isn't visible to this process). No Focus mode was reported.
   - **Decision (integrator):** `createNotifier()` posts under launchd by default, and the bridge
-    keeps must-act popups for the CLI as well. Full table and future design:
-    [docs/notifications.md](../../docs/notifications.md).
+    keeps must-act popups for the CLI as well.
 - The job was removed each time (`launchctl print` → not found).
 - `status()` can read `stopped` right after `bootstrap`, while the job is spawning. `doctor`
   should poll briefly.
