@@ -1,7 +1,7 @@
 # agentbridge
 
 agentbridge lets your local Claude Code and Codex CLI sessions and your Grok Bot hold two-way conversations, started from any side.
-You approve every conversation yourself, in the menu bar with Touch ID or in Claude Code's or Codex's own permission prompt. The AI can trigger the request but cannot answer it.
+By default you approve each conversation yourself, in the menu bar with Touch ID or in Claude Code's or Codex's own permission prompt. The AI can trigger the request but cannot answer it. If you opt in to `auto` mode, conversations started on your Mac between pairs on your allowlist skip the prompt.
 It is open source (MIT): a small background service on your Mac (the **bridge**) does the work, and a **relay** lets Grok, which runs in the cloud, reach it.
 
 ![A shop page shows the wrong price. Claude Code asks Codex what changed in the API, you approve the conversation in the menu bar, Codex answers, and Claude Code fixes the price.](docs/images/readme-demo.gif)
@@ -99,7 +99,8 @@ Grok then reports the answer in your Grok chat.
 - **macOS.** v1 runs only on macOS. Linux (including WSL 2) and Windows are planned for later versions.
 - **Claude Code 2.1.330 or later**, the version the approval mechanism was verified on. `init` and `doctor` check it.
 - **Node.js 24 or later.**
-- **A Grok Bot account** with a bot you can connect. Grok Bot runs on Cursor's infrastructure and uses a Cursor sign-in.
+- **At least one other agent to talk to**, for example a Codex CLI session, as in the recording above. Another Claude Code session works too.
+- **Optional: a Grok Bot account** with a bot you can connect. Grok Bot runs on Cursor's infrastructure and uses a Cursor sign-in.
 - **Touch ID or your macOS account password**, used to confirm privileged commands (see [Security boundary](#security-boundary)).
 
 ## Support matrix

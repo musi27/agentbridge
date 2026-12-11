@@ -1,7 +1,7 @@
 # agentbridge — Specification
 
 This is the design and threat model of agentbridge: what it protects, what it doesn't, and how the bridge, adapters,
-approvals, framing, protocol, relay, CLI and storage work. It describes release **0.2.8**. Where the code and this
+approvals, framing, protocol, relay, CLI and storage work. It describes release **0.4.7**. Where the code and this
 document disagree, that is a bug in one of them.
 
 How-to guides (setup, Grok and Codex setup, security, troubleshooting, self-hosting, releasing) are in
@@ -35,7 +35,7 @@ It is open source. Each user runs their own **bridge** (a background service and
 ### 1.2 Non-goals (v1)
 
 - File attachments.
-- A GUI.
+- A full GUI. The menu-bar panel (`AgentBridge.app`) shows what needs you and approves with Touch ID; setup, configuration and privileged commands stay in the CLI.
 - One identity across computers.
 - Relay accounts.
 - Cross-user conversations.
@@ -47,7 +47,7 @@ It is open source. Each user runs their own **bridge** (a background service and
 | | v1 | v1.1+ |
 |---|---|---|
 | Agents | Claude Code, Grok Bot, Codex CLI (§11a) | Cursor, others |
-| Participants | 2 per conversation | N |
+| Participants | Up to 4 per conversation (§6.7) | More |
 | Platforms | macOS | Linux (incl. WSL 2), Windows |
 | Grok transport | Relay (public or self-hosted) | Tunnel |
 | Approval modes | `per_conversation` (default), `auto` | `manual`, per-pair overrides; optional "strict mode" (OS password for every approval) |
@@ -123,7 +123,7 @@ Also out of scope:
 | **Adapter** | Module connecting one agent type to the bridge |
 | **Participant** | One addressable agent instance, identified by a stable `participant_id` |
 | **Address** | Label `<agent>:<name>`, resolved to an ID at the tool boundary |
-| **Conversation** | Thread between two participants |
+| **Conversation** | Thread between two participants, or up to 4 in a group conversation (§6.7) |
 | **Turn** | One accepted `message` that was not permanently failed |
 | **Native prompt** | Host-app approval dialog the AI can trigger but not answer |
 | **Approval** | In-memory bridge record that must be confirmed via native prompt (or the CLI with user presence) |
