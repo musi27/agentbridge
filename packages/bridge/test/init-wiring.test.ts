@@ -143,7 +143,9 @@ test('init: fresh setup runs every step and writes only into the temp home', asy
     assert.equal(w.installs, 1);
     assert.ok(w.lines.some((l) => /^Connect Codex CLI: agentbridge add codex$/m.test(l)));
     assert.ok(w.lines.some((l) => /^Optional: connect a Grok bot \(about 4 minutes\): agentbridge add grok$/m.test(l)));
-    assert.ok(w.lines.some((l) => /First try/.test(l)));
+    assert.ok(w.lines.some((l) => /First try: open a Codex session in one project folder and send it any message/.test(l)));
+    // the same prompt as the README's First run: it needs no files in the folder (clean-install finding 6)
+    assert.ok(w.lines.some((l) => l.includes('"discuss with codex:<folder> what to name a small weather app; stop after 4 turns"')));
   } finally { w.cleanup(); }
 });
 

@@ -30,12 +30,15 @@ checks `crossSessionInbound`, asks for one Touch ID / password check, creates yo
 registers with the relay (`https://relay.musi.live`), lets you choose the approval mode, installs the login service
 (launchd) and runs `agentbridge doctor`. It is safe to run again.
 
-Then connect a Grok bot (about 4 minutes): `agentbridge add grok`.
+Then connect Codex CLI: `agentbridge add codex`, and trust the agentbridge hooks once in Codex (it asks the next time
+you start `codex`). Codex sessions show up as `codex:<folder>`, and you approve conversations in Codex's own Allow /
+Cancel prompt.
 
-Using Codex CLI too? `agentbridge add codex`, then trust the agentbridge hooks once with `/hooks` in Codex. Codex
-sessions show up as `codex:<folder>`, and you approve conversations in Codex's own Allow / Cancel prompt.
+Optional: connect a Grok bot (about 4 minutes): `agentbridge add grok`.
 
-First try: open a Claude Code session and ask "use agentbridge to list the agents you can talk to".
+First try: open a Codex session in one project folder and send it any message, so agentbridge sees it. Then, in a
+Claude Code session in another folder, ask "discuss with codex:<folder> what to name a small weather app; stop after 4
+turns".
 
 ## Uninstall
 
@@ -45,7 +48,9 @@ npm uninstall -g @musi27/agentbridge
 ```
 
 `uninstall` needs one Touch ID / password check and works with the bridge stopped. It removes the plugin, the login
-service and the deny rules, and prints what is left for you to do in Grok (delete the connector and the routine).
+service, the deny rules and the Codex block, and prints what is left for you to do in Grok (delete the plugin and the
+routine). `npm uninstall` then removes the program itself. If you connected Codex on 0.4.7 or earlier, run
+`agentbridge remove codex` before `uninstall`.
 
 ## Notes
 

@@ -15,6 +15,7 @@ import { PLUGIN_ID, type CommandResult } from '../src/init/init.ts';
 import { runUninstall, secretNames, unsafeDataRoot, type UninstallDeps, type UninstallReport } from '../src/init/uninstall.ts';
 import { realUninstallDeps } from '../src/init/deps.ts';
 import { main, parseUninstallArgs, UsageError } from '../src/cli/main.ts';
+import { BEGIN as CODEX_BEGIN, codexBlock, removeCodex } from '../src/init/codex.ts';
 import { ScriptedPresence } from './helpers.ts';
 
 const OTHER_SETTINGS = { model: 'opus', permissions: { allow: ['Bash(ls)'], deny: ['Bash(rm:*)'] }, hooks: { Stop: [] } };
@@ -102,8 +103,8 @@ test('uninstall: removes plugin, marketplace, launchd agent, bridge and deny rul
   assert.match(out, /removed {2}Claude Code plugin agentbridge@agentbridge/);
   assert.match(out, new RegExp(`removed {2}${DENY_RULES.length} agentbridge deny rules`));
   assert.match(out, /left {5}saved keys in the Keychain, service "agentbridge"[\s\S]*fix: agentbridge uninstall --purge-data/);
-  // Grok refuses to delete its own connector (2026-11-24 reinstall): the user does it at grok.com/connectors
-  assert.match(out, /In Grok: delete the agentbridge connector at https:\/\/grok\.com\/connectors .*"Inbox from agentbridge" routine.*Grok will not delete them/);
+  // Grok refuses to delete its own plugin (2026-11-24 reinstall): the user does it at grok.com/dashboard/plugins (renamed from connectors, 2026-12-11)
+  assert.match(out, /In Grok: delete the agentbridge plugin \(formerly "connector"\) at https:\/\/grok\.com\/dashboard\/plugins .*"Inbox from agentbridge" routine.*Grok will not delete them/);
   assert.match(w.lines.at(-1)!, /npm uninstall -g @musi27\/agentbridge$/);
 });
 
@@ -219,6 +220,9 @@ test('uninstall: real deps wiring with a fake claude and launchctl in temp dirs'
   writeFileSync(service.plistPath, '<plist/>');
   const env = { HOME: join(root, 'home'), CLAUDE_CONFIG_DIR: join(root, 'claude') };
   mkdirSync(env.HOME); mkdirSync(env.CLAUDE_CONFIG_DIR);
+  // no CODEX_HOME: the Codex config is found under this env's HOME, never the real ~/.codex
+  const codexConfig = join(env.HOME, '.codex', 'config.toml'); mkdirSync(join(env.HOME, '.codex'));
+  writeFileSync(codexConfig, `model = "gpt-5"\n\n${codexBlock('/n', '/r')}\n`);
   installDenyRules(join(env.CLAUDE_CONFIG_DIR, 'settings.json'));
   const paths = resolvePaths(join(root, 'ab')); mkdirSync(paths.root);
   const secrets = new MemorySecretStore(); secrets.map.set(SECRET_NAMES.ed25519, 'k');
@@ -231,6 +235,7 @@ test('uninstall: real deps wiring with a fake claude and launchctl in temp dirs'
   assert.equal(existsSync(service.plistPath), false);
   assert.equal(existsSync(paths.root), false);
   assert.equal(secrets.map.size, 0);
+  assert.equal(readFileSync(codexConfig, 'utf8'), 'model = "gpt-5"\n');
   assert.deepEqual(JSON.parse(readFileSync(deps.claudeSettingsPath, 'utf8')), { permissions: { deny: [] } });
   const calls = readFileSync(log, 'utf8').trim().split('\n');
   assert.deepEqual(calls, [
@@ -265,4 +270,28 @@ test('uninstall removes the menu-bar panel login item too (always, purge or not)
   const bad = await runUninstall(w.deps);
   assert.equal(bad.ok, false);
   assert.equal(bad.steps.find((s) => s.id === 'panel')!.fix, `launchctl bootout gui/$(id -u)/live.musi.agentbridge.panel; rm ${panelPlist}`);
+});
+
+test('uninstall removes the Codex CLI block like `remove codex`, keeps the other Codex settings, and says so', async (t) => {
+  const w = world(); t.after(w.cleanup);
+  const env = { CODEX_HOME: join(w.root, 'codex') }; mkdirSync(env.CODEX_HOME);
+  const cfg = join(env.CODEX_HOME, 'config.toml');
+  const mine = 'model = "gpt-5"\n\n[projects."/tmp/x"]\ntrust_level = "trusted"\n';
+  writeFileSync(cfg, `${mine}\n${codexBlock('/n', '/r')}\n`);
+  w.deps.codex = () => removeCodex({ env });
+  const r = await runUninstall(w.deps);
+  assert.equal(r.ok, true, w.lines.join('\n'));
+  assert.equal(status(r)['codex'], 'removed');
+  assert.equal(readFileSync(cfg, 'utf8'), mine);
+  assert.ok(!readFileSync(cfg, 'utf8').includes(CODEX_BEGIN));
+  assert.match(w.lines.join('\n'), /removed {2}Codex CLI setup \(agentbridge MCP server and 7 hooks\) from .*config\.toml; your other Codex settings are kept/);
+  // re-run: absent, still ok; no config at all: absent too
+  assert.equal(status(await runUninstall(w.deps))['codex'], 'absent');
+  rmSync(cfg);
+  assert.equal(status(await runUninstall(w.deps))['codex'], 'absent');
+  // a block with no end marker is reported with the fix
+  writeFileSync(cfg, `${mine}\n${CODEX_BEGIN}\n[mcp_servers.agentbridge]\n`);
+  const bad = await runUninstall(w.deps);
+  assert.equal(bad.ok, false);
+  assert.match(bad.steps.find((s) => s.id === 'codex')!.fix ?? '', /agentbridge remove codex/);
 });

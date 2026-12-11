@@ -103,6 +103,7 @@ claude plugin marketplace remove agentbridge
 ```
 
 Then delete the `Bash(agentbridge …:*)` and `Edit(~/.agentbridge/**)` entries from `permissions.deny` in
-`~/.claude/settings.json`, remove the Grok connector and routine yourself, and run
+`~/.claude/settings.json`, run `agentbridge remove codex` if you connected Codex, remove the Grok plugin and routine
+yourself, and run
 `npm uninstall -g @musi27/agentbridge`. To delete your data and keys too (this can't be undone), remove
 `~/.agentbridge` and run `security delete-generic-password -s agentbridge` until it says the item isn't found.

@@ -1,6 +1,6 @@
 {
   "name": "@musi27/agentbridge",
-  "version": "0.4.7",
+  "version": "0.4.8",
   "description": "Human-approved two-way conversations between your Claude Code sessions, Codex CLI sessions and your Grok Bot (macOS).",
   "license": "MIT",
   "type": "module",
@@ -26,7 +26,7 @@
     "mcp",
     "cli"
   ],
-  "homepage": "https://github.com/musi27/agentbridge#readme",
+  "homepage": "https://musi.live/agentbridge",
   "repository": {
     "type": "git",
     "url": "git+https://github.com/musi27/agentbridge.git"

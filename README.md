@@ -73,14 +73,14 @@ Tested versions: [support matrix](docs/reference.md#support-matrix).
    check them first with `/hooks` ([docs/setup-codex.md](docs/setup-codex.md)).
 
 **First run.** 
-1) Open a Codex session in one project folder and a Claude Code session (in **default** permission mode)
-in another.
+1) Open a Codex session in one project folder and send it any message, so AgentBridge sees it. Then open a Claude
+Code session (in **default** permission mode) in another folder.
 2) Sessions are named after their folder: `claude:<folder>` and `codex:<folder>`, plus the git branch unless
 it's `main`, `master`, `trunk` or `develop` (`codex:shop-fix-prices`).
 3) In Claude Code, ask:
 
 ```text
-discuss with codex:<folder> whether this README is clear; stop after 4 turns
+discuss with codex:<folder> what to name a small weather app; stop after 4 turns
 ```
 
 4) Approve the prompt, then watch the two sessions talk. The menu bar shows the conversation too.
@@ -145,19 +145,25 @@ its saved keys, enter it and choose **Always Allow**.
 
 ## Uninstall
 
+If you connected Codex on 0.4.7 or earlier, run `agentbridge remove codex` first: those versions of `uninstall` leave
+AgentBridge's block in `~/.codex/config.toml`.
+
 ```bash
 agentbridge uninstall
 ```
 
 It needs Touch ID or your password. It removes the Claude Code plugin, the launchd agent, the menu-bar panel's login
-item and the deny rules `init` added, and stops the bridge. Your data (`~/.agentbridge`) and Keychain items stay
-unless you add `--purge-data`. If you connected a Grok bot, delete its `agentbridge` connector at
-[grok.com/connectors](https://grok.com/connectors) and its "Inbox from agentbridge" routine yourself: Grok won't. Then
-remove the package:
+item, the deny rules `init` added and the Codex block `add codex` added, and stops the bridge. Your data
+(`~/.agentbridge`) and Keychain items stay unless you add `--purge-data`. If you connected a Grok bot, delete its
+`agentbridge` plugin (Grok used to call it a connector) at
+[grok.com/dashboard/plugins](https://grok.com/dashboard/plugins) and its "Inbox from agentbridge" routine yourself:
+Grok won't. Then remove the package:
 
 ```bash
 npm uninstall -g @musi27/agentbridge
 ```
+
+`uninstall` removes what `init` set up; this removes the program itself.
 
 If `uninstall` can't run, see [troubleshooting](docs/troubleshooting.md#uninstall).
 
@@ -174,7 +180,7 @@ If `uninstall` can't run, see [troubleshooting](docs/troubleshooting.md#uninstal
 
 ## Status and license
 
-**Status: v0.4.7 (macOS only).** 
+**Status: v0.4.8 (macOS only).** 
 
 [MIT](LICENSE). AgentBridge is not affiliated with, endorsed by or sponsored by xAI, SpaceX Super Intelligence LLC,
 Cursor (Anysphere, Inc.), Anthropic or OpenAI. Grok, Claude, Claude Code, Cursor and Codex are trademarks of their

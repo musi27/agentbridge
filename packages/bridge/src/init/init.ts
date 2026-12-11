@@ -393,8 +393,9 @@ export async function runInit(deps: InitDeps, o: InitOptions = {}): Promise<Init
     '',
     'Connect Codex CLI: agentbridge add codex',
     'Optional: connect a Grok bot (about 4 minutes): agentbridge add grok',
-    'First try: open a Claude Code session (restart it if it was open) and ask:',
-    '  "use agentbridge to list the agents you can talk to"',
+    'First try: open a Codex session in one project folder and send it any message, so agentbridge sees it.',
+    'Then, in a Claude Code session in another folder (restart it if it was open), ask:',
+    '  "discuss with codex:<folder> what to name a small weather app; stop after 4 turns"',
   ].join('\n'));
   return { ok: steps.every((s) => s.ok), steps, userId };
 }

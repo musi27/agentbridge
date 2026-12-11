@@ -2,7 +2,7 @@
 // handleCli (presence for the first step only), and the interactive flow with a scripted terminal.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { GROK_ROUTINE_INSTRUCTION, SECRET_NAMES, zBotId, type CliMethod, type DeliveryPayload } from '@agentbridge/protocol';
+import { GROK_ROUTINE_INSTRUCTION, fillBootstrapToken, renderBootstrap, SECRET_NAMES, zBotId, type CliMethod, type DeliveryPayload } from '@agentbridge/protocol';
 import { GrokAdapter, botTokenHash } from '@agentbridge/adapter-grok';
 import { FakeAdapter } from '@agentbridge/adapter-fake';
 import { harness } from './helpers.ts';
@@ -67,10 +67,10 @@ test('§12.5 begin: mints bot_id and a 256-bit token, stores it, registers token
   assert.equal(b.address, 'grok:Researcher'); // names keep their case, like Claude participants
   assert.equal(x.h.store.bot(b.bot_id)!.token_hash, botTokenHash(b.token));
   assert.ok(b.bootstrap.includes(`https://relay.musi.live/v1/u/${ENDPOINT.userId}/b/${b.bot_id}/mcp`));
-  assert.ok(b.bootstrap.includes('Authorization: Bearer TOKEN')); // the user pastes the token over TOKEN
+  assert.ok(b.bootstrap.includes('Authorization: Bearer TOKEN')); // the CLI fills in the token before copying it
   // Grok refuses to delete an old connector and offers a second one under another name (2026-11-24 reinstall):
   // the prompt asks it to stop and tell the user instead, and never to add a duplicate
-  assert.ok(b.bootstrap.includes('If a connector named "agentbridge" already exists, stop and tell me: I will delete it myself at grok.com/connectors. Never add a second connector under another name.'));
+  assert.ok(b.bootstrap.includes('If a connector named "agentbridge" already exists, stop and tell me: I will delete it myself at grok.com/dashboard/plugins. Never add a second connector under another name.'));
   assert.ok(b.bootstrap.includes('If a routine named "Inbox from agentbridge" already exists, stop and tell me'));
   assert.ok(!/delete it first/.test(b.bootstrap));
   assert.ok(!b.bootstrap.includes(b.token) && !/[<>]/.test(b.bootstrap));
@@ -135,12 +135,12 @@ test('§12.5 round trip failures list the causes in order: placeholder → card/
   if (!silent.ok) {
     assert.equal(silent.stage, 'no_reply'); assert.deepEqual(silent.calls_seen, []);
     assert.deepEqual(silent.causes, roundTripCauses('grok:researcher', connectorUrl(ENDPOINT.origin, ENDPOINT.userId, b.bot_id)));
-    assert.match(silent.causes[0]!, /placeholder/); assert.match(silent.causes[1]!, /Auto-review card/); assert.match(silent.causes[2]!, /connector is missing or the token is wrong/); assert.match(silent.causes[3]!, /paused/);
+    assert.match(silent.causes[0]!, /placeholder/); assert.match(silent.causes[1]!, /Auto-review card/); assert.match(silent.causes[2]!, /plugin is missing or the token is wrong/); assert.match(silent.causes[3]!, /paused/);
     assert.match(silent.detail, /no agentbridge call from it reached this bridge/);
     // a connector left over from an earlier identity (reinstall / purged data) is the silent case seen in the field:
     // the cause names this bot's exact connector URL and the "back online" text Grok reports for it
     assert.ok(silent.causes[2]!.includes(`Its URL must be exactly ${ENDPOINT.origin}/v1/u/${ENDPOINT.userId}/b/${b.bot_id}/mcp.`), silent.causes[2]!);
-    assert.ok(silent.causes[2]!.includes('delete it yourself at https://grok.com/connectors (Grok will not delete it)'), silent.causes[2]!);
+    assert.ok(silent.causes[2]!.includes('delete it yourself at https://grok.com/dashboard/plugins (Grok will not delete it)'), silent.causes[2]!);
     assert.match(silent.causes[2]!, /back online/);
   }
   // The read-only run must land inside the budget for calls_seen to show it; 100 ms is too tight on a loaded machine
@@ -236,11 +236,11 @@ function callVia(x: Awaited<ReturnType<typeof setup>>) {
   };
 }
 
-test('agentbridge add grok (interactive): prompt, token once, instruction, hidden webhook input, round trip with retry', async () => {
+test('agentbridge add grok (interactive): prompt with the token in it, instruction, hidden webhook input, round trip with retry', async () => {
   const x = await setup({ roundTripMs: 1_000 }); // the retry must see the run's reply inside the budget, even under load
   x.state.mode = 'silent'; // first check fails
   const io = new ScriptIo(
-    ['researcher', '', 'show', '', '', 'n', 'n', 'y', 'y'],
+    ['researcher', '', '', 'n', 'n', 'y', 'y'],
     ['http://wrong', 'k', WEBHOOK, 'whk_1'],
   );
   // flip the run on before the retry
@@ -250,17 +250,17 @@ test('agentbridge add grok (interactive): prompt, token once, instruction, hidde
   assert.equal(code, 0);
   const b = x.h.store.bots()[0]!;
   const token = (await x.secrets.get(SECRET_NAMES.botToken(b.bot_id)))!;
-  assert.equal(io.copies.length, 4);
-  assert.match(io.copies[0]!, /Authorization: Bearer TOKEN/); // 1. bootstrap prompt
+  assert.equal(io.copies.length, 3);
+  assert.ok(io.copies[0]!.includes(`Authorization: Bearer ${token}`)); // 1. bootstrap prompt, token filled in
+  assert.ok(!io.copies[0]!.includes('TOKEN'));
   // before the prompt is copied, the user is told to delete old Grok pieces themselves
   const warn = io.out.findIndex((l) => l.includes('Grok will not delete them'));
-  const copied = io.out.findIndex((l) => /setup prompt copied/.test(l));
+  const copied = io.out.findIndex((l) => /Setup prompt copied/.test(l));
   assert.ok(warn >= 0 && warn < copied, 'old-connector warning comes before the setup prompt');
-  assert.match(io.out[warn]!, /https:\/\/grok\.com\/connectors[\s\S]*Inbox from agentbridge[\s\S]*second connector/);
-  assert.equal(io.copies[1], token); // 2. token, to the clipboard first
-  assert.equal(io.copies[2], ''); // 3. clipboard cleared after Enter (it still held the token)
-  assert.equal(io.copies[3], GROK_ROUTINE_INSTRUCTION); // 4. Appendix B
-  assert.equal(io.out.filter((l) => l.includes(token)).length, 1); // printed only because the user typed "show"
+  assert.match(io.out[warn]!, /plugin \(connector\)[\s\S]*https:\/\/grok\.com\/dashboard\/plugins[\s\S]*Inbox from agentbridge[\s\S]*second plugin/);
+  assert.equal(io.copies[1], ''); // 2. clipboard cleared after Enter (it still held the prompt with the token)
+  assert.equal(io.copies[2], GROK_ROUTINE_INSTRUCTION); // 3. Appendix B, its own exact paste
+  assert.ok(!io.out.some((l) => l.includes(token))); // never printed
   assert.ok(io.out.some((l) => /Clipboard cleared/.test(l)));
   assert.deepEqual(io.hidden, ['Webhook URL: ', 'Webhook key: ', 'Webhook URL: ', 'Webhook key: ']);
   assert.ok(io.out.some((l) => /✗ .*https/.test(l))); // bad URL rejected, asked again
@@ -275,11 +275,12 @@ test('agentbridge add grok (interactive): prompt, token once, instruction, hidde
 test('agentbridge add grok: clipboard unavailable → texts are printed; giving up the check exits 1', async () => {
   const x = await setup({ roundTripMs: 50 });
   x.state.mode = 'silent';
-  const io = new ScriptIo(['researcher', '', '', '', 'y', 'n'], [WEBHOOK, 'whk_1'], false);
+  const io = new ScriptIo(['researcher', '', '', 'y', 'n'], [WEBHOOK, 'whk_1'], false);
   assert.equal(await addGrokFlow(callVia(x), io), 1);
   assert.ok(io.out.some((l) => l.includes(GROK_ROUTINE_INSTRUCTION)));
   const token = (await x.secrets.get(SECRET_NAMES.botToken(x.h.store.bots()[0]!.bot_id)))!;
-  assert.equal(io.out.filter((l) => l.includes(token)).length, 1); // clipboard failed → printed once
+  assert.equal(io.out.filter((l) => l.includes(token)).length, 1); // clipboard failed → the filled prompt is printed once
+  assert.ok(io.out.some((l) => l.includes(`Authorization: Bearer ${token}`)));
   assert.ok(!io.copies.includes(''));
   assert.ok(io.out.some((l) => /agentbridge doctor grok:researcher/.test(l)));
   x.h.engine.stop();
@@ -400,7 +401,7 @@ test('review: an abandoned add (abort, or expiry before the webhook step) is und
 
 test('review: CLI abort on error before the webhook step; remove grok:<name> sends revoke_bot and clears the keychain', async () => {
   const x = await setup();
-  const io = new ScriptIo(['researcher', ''], []); // runs out of answers at the token step → throws
+  const io = new ScriptIo(['researcher', ''], []); // runs out of answers after the setup prompt → throws
   await assert.rejects(addGrokFlow(callVia(x), io), /unexpected prompt/);
   const b = x.h.store.bots()[0]!;
   assert.ok(x.transport.controls.some((c) => c.method === 'revoke_bot' && c.params['bot_id'] === b.bot_id));
@@ -425,19 +426,29 @@ test('review: the terminal line reader keeps text after a newline in the same ch
   s.push('\u0003'); assert.equal(s.cancelled, true);
 });
 
-test('e2e run 1: step 1 copies the token only after the user confirms the prompt is pasted; "p" re-copies the prompt', async () => {
+test('finding 7: step 1 copies the setup prompt with the token filled in; "p" copies it again; the clipboard is cleared', async () => {
   const x = await setup();
-  const io = new ScriptIo(['researcher', 'p', '', 'p', 'copy', '', '', 'y'], [WEBHOOK, 'whk_1']);
+  const io = new ScriptIo(['researcher', 'p', '', '', 'y'], [WEBHOOK, 'whk_1']);
   const prompts: string[] = [];
   const orig = io.prompt.bind(io);
   io.prompt = async (q: string) => { prompts.push(q); return orig(q); };
   assert.equal(await addGrokFlow(callVia(x), io), 0);
-  const token = (await x.secrets.get(SECRET_NAMES.botToken(x.h.store.bots()[0]!.bot_id)))!;
+  const b = x.h.store.bots()[0]!;
+  const token = (await x.secrets.get(SECRET_NAMES.botToken(b.bot_id)))!;
   const boot = io.copies[0]!;
-  assert.match(boot, /Authorization: Bearer TOKEN/);
-  assert.deepEqual(io.copies.slice(0, 6), [boot, boot, token, boot, token, '']); // prompt, re-copy, token, prompt again, token again, cleared
-  const pastedQ = prompts.findIndex((q) => /Pasted it into the bot's chat \(not sent\)\?/.test(q));
-  assert.ok(pastedQ >= 0 && pastedQ < prompts.findIndex((q) => /Replace the word TOKEN/.test(q)));
+  assert.ok(boot.includes(`Authorization: Bearer ${token}`));
+  assert.ok(!/\bTOKEN\b/.test(boot), 'nothing left to replace by hand');
+  assert.deepEqual(io.copies.slice(0, 4), [boot, boot, '', GROK_ROUTINE_INSTRUCTION]); // prompt, re-copy, cleared, then the instruction on its own
+  assert.ok(prompts.some((q) => /send it\. Press Enter once it is sent/.test(q)));
+  assert.ok(!prompts.some((q) => /Replace the word TOKEN/.test(q)));
   assert.ok(!io.out.some((l) => l.includes(token))); // never printed
   x.h.engine.stop();
+});
+
+test('fillBootstrapToken: replaces exactly the TOKEN placeholder, refuses a prompt without one', () => {
+  const b = renderBootstrap('https://relay.example', 'u'.repeat(26), 'bot12345');
+  const f = fillBootstrapToken(b, 'abc$&def');
+  assert.ok(f.includes('Authorization: Bearer abc$&def'));
+  assert.equal(f.replace('abc$&def', 'TOKEN'), b);
+  assert.throws(() => fillBootstrapToken(f, 'x'), /no TOKEN placeholder/);
 });

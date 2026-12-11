@@ -74,7 +74,7 @@ class ScriptIo implements Io {
 
 /** `agentbridge add grok` through the real IPC socket (privileged: presence checked by the bridge). */
 async function addGrokViaCli(w: Awaited<ReturnType<typeof world>>): Promise<{ botId: string; token: string; pid: string }> {
-  const io = new ScriptIo(['researcher', '', '', '', 'y'], ['https://api2.cursor.sh/v1/automations/webhook/abc', 'whk_test_key']);
+  const io = new ScriptIo(['researcher', '', '', 'y'], ['https://api2.cursor.sh/v1/automations/webhook/abc', 'whk_test_key']);
   const call = async (m: string, p: unknown, t?: number): Promise<unknown> => {
     const c = await IpcClient.open(w.svc.paths.socket, 'cli');
     try { return await c.request(m, p, t); } finally { c.close(); }

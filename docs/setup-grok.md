@@ -7,8 +7,9 @@ the prompts are in Appendices A and B.
 Before you start: `agentbridge init` is done and `agentbridge status` shows the bridge running, you have a chat with
 the bot open in the Grok Bot app, and Touch ID or your password is ready. Do this once per bot.
 
-**Setting a bot up again?** First delete the old `agentbridge` connector at [grok.com/connectors](https://grok.com/connectors)
-and the old "Inbox from agentbridge" routine yourself. Grok won't, and a second connector under another name loses replies.
+**Setting a bot up again?** First delete the old `agentbridge` plugin (Grok used to call it a connector) at
+[grok.com/dashboard/plugins](https://grok.com/dashboard/plugins) and the old "Inbox from agentbridge" routine yourself.
+Grok won't, and a second plugin under another name loses replies.
 
 ## Steps
 
@@ -18,12 +19,15 @@ agentbridge add grok
 
 Name the bot (for example `researcher`, so its address is `grok:researcher`) and confirm with Touch ID.
 
-### Step 1 of 4: connector, routine and Allow rule
+### Step 1 of 4: plugin, routine and Allow rule
 
-Paste the setup prompt into the bot's chat, replace the word `TOKEN` with the token the CLI gives you, and send it. The
-bot adds the `agentbridge` connector, creates the routine "Inbox from agentbridge" and proposes an Allow rule.
-Approve each step, **including the Allow rule card**: without it, Grok can hold replies on approval cards that expire
-after about 20 minutes. Don't add an "Ask first" rule for the connector; your local approval is the guarantee.
+The CLI copies the setup prompt with your bot's token already in it. It never shows the token, and it clears the
+clipboard once you've sent the prompt. Paste the prompt into the bot's chat as it is and send it. The bot adds the
+`agentbridge` plugin, creates the routine "Inbox from agentbridge" and proposes an Allow rule. Approve each step,
+**including the Allow rule card**: without it, Grok can hold replies on approval cards that expire after about 20
+minutes. Don't add an "Ask first" rule for the plugin; your local approval is the guarantee.
+
+The prompt itself says "connector", the word Grok's bot understands; Grok's pages call it a plugin.
 
 ### Step 2 of 4: routine instruction
 
@@ -78,7 +82,7 @@ public relay). After 10 messages in a row the group pauses; continue or end it f
 - A conversation Grok starts can take about a minute to reach you, because the bridge checks the relay once a minute
   when idle.
 - Grok's chat reports are written by the model, so they are best effort.
-- A routine run sees only the first 4,000 characters of a delivery; Grok fetches the rest through the connector.
+- A routine run sees only the first 4,000 characters of a delivery; Grok fetches the rest through the plugin.
 
 ## Troubleshooting
 
@@ -88,7 +92,7 @@ If the round-trip check fails, work down this list:
 |---|---|
 | The routine still has the placeholder instruction | Paste the instruction again, **save**, check it, run `agentbridge doctor grok:<name>`. |
 | The reply waits on an "Allow … to use agentbridge?" card | Press **Allow**, then check the Allow rule under Settings → Custom Rules names all four tools. Remove any "Ask first" rule. |
-| The connector is missing or its token is wrong | Run `agentbridge add grok` again, or `agentbridge revoke grok:<name>` for a new token. |
+| The plugin is missing or its token is wrong | Run `agentbridge add grok` again, or `agentbridge revoke grok:<name>` for a new token. |
 | The routine is paused (HTTP 400 "Automation … is disabled") | Resume it in the Grok Bot app. |
 
 Later, a **401** "Invalid API key" from the webhook means the routine was deleted or its key changed: run

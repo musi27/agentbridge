@@ -113,7 +113,7 @@ Codex shows its prompt exactly as before; Codex waits for it to finish first, wh
 agentbridge remove codex
 ```
 
-This removes the marked block from `~/.codex/config.toml`. Restart any open Codex sessions to drop the tools. Codex's
+This removes the marked block from `~/.codex/config.toml`. `agentbridge uninstall` does the same from 0.4.8 on. Restart any open Codex sessions to drop the tools. Codex's
 own records of which hooks you trusted stay in the file; they only apply to a hook that matches exactly.
 
 ## Limitations

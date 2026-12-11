@@ -15,7 +15,7 @@ import { PolicyStore } from '../policy/integrity.ts';
 import { applySetting } from '../policy/policy.ts';
 import { IpcClient } from '../ipc/client.ts';
 import { BRIDGE_VERSION } from '../version.ts';
-import { addCodex, BEGIN as CODEX_BEGIN, codexConfigPath } from './codex.ts';
+import { addCodex, removeCodex, BEGIN as CODEX_BEGIN, codexConfigPath } from './codex.ts';
 import { acquireLock } from '../service.ts';
 import type { Paths } from '../paths.ts';
 import { MARKETPLACE_NAME, type ClaudeRunner, type InitDeps, type PolicyAccess, type Prompter } from './init.ts';
@@ -237,6 +237,8 @@ export function realUninstallDeps(i: RealUninstallInput): UninstallDeps {
       remove: () => { rmSync(join(i.paths.runDir, SETUP_MARKER_FILE), { force: true }); },
     },
     homeDir: env['HOME'] ?? homedir(),
+    // CODEX_HOME, else ~/.codex under this env's HOME (tests pass a temp HOME and never reach the real ~/.codex)
+    codex: () => removeCodex({ env: { ...env, CODEX_HOME: env['CODEX_HOME'] || join(env['HOME'] ?? homedir(), '.codex') } }),
   };
 }
 

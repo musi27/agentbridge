@@ -2,7 +2,7 @@
 // Secrets, the relay and the database are handled by the bridge (cli.add_grok / cli.revoke steps); this module only
 // talks to the user: clipboard (pbcopy), prompts and hidden input. IO is injectable for tests.
 import { spawn } from 'node:child_process';
-import { GROK_CONNECTORS_URL } from '@agentbridge/protocol';
+import { GROK_PLUGINS_URL, fillBootstrapToken } from '@agentbridge/protocol';
 import type { BeginResult, RoundTripResult } from '../grok/setup.ts';
 
 export interface Io {
@@ -17,12 +17,12 @@ export interface Io {
 }
 export type Call = (method: string, params: unknown, timeoutMs?: number) => Promise<unknown>;
 
-/** Shown before the setup prompt: Grok refuses to delete these itself, and a second connector loses replies. */
+/** Shown before the setup prompt: Grok refuses to delete these itself, and a second plugin loses replies. */
 export const OLD_GROK_SETUP_WARNING = [
   'Before you paste the prompt: if you set up a Grok bot before (or reinstalled agentbridge), delete the old pieces yourself first. Grok will not delete them:',
-  `  - any connector named "agentbridge": open ${GROK_CONNECTORS_URL} (signed in), open the connector and remove it`,
+  `  - any plugin (connector) named "agentbridge": open ${GROK_PLUGINS_URL} (signed in), open the plugin and remove it`,
   '  - any routine named "Inbox from agentbridge" in the Grok Bot app',
-  'Do not let the bot add a second connector under another name: the old one has a revoked token, so replies get lost.',
+  'Do not let the bot add a second plugin under another name: the old one has a revoked token, so replies get lost.',
 ].join('\n');
 
 const yes = (s: string, dflt = false): boolean => { const t = s.trim().toLowerCase(); return t === '' ? dflt : t === 'y' || t === 'yes'; };
@@ -39,19 +39,34 @@ async function copyOrShow(io: Io, text: string, what: string): Promise<void> {
  * "show". Once the user is done, the clipboard is cleared if it still holds the token (compared in-process; values
  * travel over stdin/stdout only, never argv).
  */
-async function handOverToken(io: Io, token: string, doneQuestion: string, prompt?: { text: string; what: string }): Promise<void> {
+async function handOverToken(io: Io, token: string, doneQuestion: string): Promise<void> {
   const copied = await io.copy(token);
-  if (copied) io.print('✓ Connector token copied to the clipboard (it is not shown; type "show" below to display it once).');
-  else io.print(`Could not use the clipboard. Connector token (shown only this once):\n\n  ${token}\n`);
+  if (copied) io.print('✓ Plugin token copied to the clipboard (it is not shown; type "show" below to display it once).');
+  else io.print(`Could not use the clipboard. Plugin token (shown only this once):\n\n  ${token}\n`);
   let shown = !copied;
   for (;;) {
     const a = (await io.prompt(doneQuestion)).trim().toLowerCase();
     if (a === 'show' && !shown) { io.print(`\n  ${token}\n`); shown = true; continue; }
     if (a === 'copy') { await io.copy(token); io.print('✓ Token copied again.'); continue; }
-    if (a === 'p' && prompt) { await copyOrShow(io, prompt.text, prompt.what); io.print('(Type "copy" to put the token back on the clipboard.)'); continue; }
     break;
   }
   if (copied && (await io.paste()) === token) { await io.copy(''); io.print('✓ Clipboard cleared.'); }
+}
+
+/**
+ * Step 1 of `add grok` (§12.5): the setup prompt goes to the clipboard with the token already in it, so nothing is
+ * replaced by hand. Same hygiene as handOverToken: never printed unless the clipboard fails (then once), and the
+ * clipboard is cleared afterwards if it still holds the prompt.
+ */
+async function handOverSetupPrompt(io: Io, text: string): Promise<void> {
+  const copied = await io.copy(text);
+  if (copied) io.print('✓ Setup prompt copied to the clipboard, with your plugin token already in it (the token is not shown).');
+  else io.print(`Could not use the clipboard. Copy the setup prompt below. It contains your plugin token, so it is shown only this once:\n\n${text}\n`);
+  const question = copied
+    ? 'Paste it into a chat with your Grok bot and send it. Press Enter once it is sent ("p" copies the prompt again): '
+    : 'Paste it into a chat with your Grok bot and send it. Press Enter once it is sent: ';
+  while ((await io.prompt(question)).trim().toLowerCase() === 'p' && copied) { await io.copy(text); io.print('✓ Setup prompt copied again.'); }
+  if (copied && (await io.paste()) === text) { await io.copy(''); io.print('✓ Clipboard cleared.'); }
 }
 
 export function printRoundTrip(io: Io, r: RoundTripResult): void {
@@ -62,7 +77,7 @@ export function printRoundTrip(io: Io, r: RoundTripResult): void {
   }
   io.print(`✗ Round trip failed after ${r.seconds} s: ${r.detail}`);
   if (r.stage === 'network') { for (const c of r.causes) io.print(`  ${c}`); return; } // not a Grok-side problem
-  if (r.stage === 'no_reply' && r.calls_seen.length > 0) io.print('  The connector works (the run called agentbridge), so the token and connector are fine.');
+  if (r.stage === 'no_reply' && r.calls_seen.length > 0) io.print('  The plugin works (the run called agentbridge), so the token and plugin are fine.');
   if (r.causes.length) {
     io.print('  Likely causes, most likely first:');
     r.causes.forEach((c, i) => io.print(`  ${i + 1}. ${c}`));
@@ -91,18 +106,12 @@ export async function addGrokFlow(call: Call, io: Io): Promise<number> {
   io.print(`\nCreated ${b.address} and registered it with the relay (${b.relay_origin}).`);
   let webhookSaved = false;
   try {
-    io.print('\nStep 1 of 4: connector, routine and Allow rule');
+    io.print('\nStep 1 of 4: plugin, routine and Allow rule');
     io.print(OLD_GROK_SETUP_WARNING);
-    await copyOrShow(io, b.bootstrap, 'setup prompt');
-    io.print('Paste it into a chat with your Grok bot, but do not send it yet.');
-    // the token replaces the prompt on the clipboard, so only copy it once the prompt is pasted (e2e run 1)
-    while ((await io.prompt('Pasted it into the bot\'s chat (not sent)? Press Enter to copy the token next ("p" copies the prompt again): ')).trim().toLowerCase() === 'p') {
-      await copyOrShow(io, b.bootstrap, 'setup prompt');
-    }
-    await handOverToken(io, b.token, 'Replace the word TOKEN in the pasted prompt with the token and send it. Press Enter when done ("show" displays the token, "p" copies the prompt again): ', { text: b.bootstrap, what: 'setup prompt' });
+    await handOverSetupPrompt(io, fillBootstrapToken(b.bootstrap, b.token));
     io.print(`Approve each step the bot confirms, including the Allow rule card for ${b.allow_rule_tools.join(', ')}.`);
     io.print('Do not add an "Ask first" rule: it can hold the replies.');
-    await io.prompt('Press Enter when the bot has added the connector, created the routine and you approved the Allow rule… ');
+    await io.prompt('Press Enter when the bot has added the plugin, created the routine and you approved the Allow rule… ');
 
     io.print('\nStep 2 of 4: routine instruction');
     await copyOrShow(io, b.instruction, 'routine instruction');
@@ -136,10 +145,10 @@ export async function addGrokFlow(call: Call, io: Io): Promise<number> {
 export async function revokeGrokFlow(call: Call, io: Io, address: string): Promise<number> {
   const r = await call('cli.revoke', { step: 'begin', address }) as { setup_id: string; address: string; token: string };
   io.print(`The old token for ${r.address} no longer works.`);
-  io.print('In Grok, edit the agentbridge connector and set the header to "Authorization: Bearer <new token>" (or ask the bot to update the connector header with the token you paste).');
-  await handOverToken(io, r.token, 'Press Enter once the connector uses the new token (or type "show"): ');
+  io.print(`In Grok, edit the agentbridge plugin (connector) at ${GROK_PLUGINS_URL} and set the header to "Authorization: Bearer <new token>" (or ask the bot to update the plugin header with the token you paste).`);
+  await handOverToken(io, r.token, 'Press Enter once the plugin uses the new token (or type "show"): ');
   if ((await io.prompt('Press Enter to run the round-trip check (type "skip" to skip): ')).trim().toLowerCase() === 'skip') {
-    io.print(`Skipped. Run \`agentbridge doctor ${r.address}\` soon: replies fail until the connector has the new token.`);
+    io.print(`Skipped. Run \`agentbridge doctor ${r.address}\` soon: replies fail until the plugin has the new token.`);
     return 0;
   }
   return (await runCheck(call, io, 'cli.revoke', r.setup_id, r.address)) ? 0 : 1;

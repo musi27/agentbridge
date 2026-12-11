@@ -3,12 +3,13 @@
 // through UninstallDeps so tests run against temp dirs with fake launchctl, claude and keychain.
 //
 // Order: presence → setup marker (blocks on-demand starts) → plugin + marketplace → launchd agent → menu-bar panel agent → a manually started
-// bridge → deny rules → (--purge-data) Keychain items, then the data folder → Grok-side and npm steps for the user.
+// bridge → deny rules → Codex CLI block (as `agentbridge remove codex`) → (--purge-data) Keychain items, then the data folder → Grok-side and npm steps for the user.
 import { existsSync, readdirSync, rmSync, statSync } from 'node:fs';
 import { basename, resolve, sep } from 'node:path';
-import { GROK_CONNECTORS_URL, allSecretNames, type PresenceChecker, type SecretStore } from '@agentbridge/protocol';
+import { GROK_PLUGINS_URL, allSecretNames, type PresenceChecker, type SecretStore } from '@agentbridge/protocol';
 import { removeDenyRules } from '@agentbridge/adapter-claude-code';
 import { MARKETPLACE_NAME, PLUGIN_ID, type ClaudeRunner } from './init.ts';
+import type { CodexSetupResult } from './codex.ts';
 import type { Paths } from '../paths.ts';
 
 export const NPM_PACKAGE = '@musi27/agentbridge';
@@ -30,6 +31,8 @@ export interface UninstallDeps {
   stopForeignBridge(pid: number): Promise<boolean>;
   /** run/setup.lock: while it exists, the plugin's on-demand `agentbridge start` waits instead of starting a bridge. */
   marker: { write(): void; remove(): void };
+  /** `agentbridge remove codex` (§11a): drops the managed block from $CODEX_HOME/config.toml and keeps the rest. */
+  codex?: () => CodexSetupResult;
   /** Only called with --purge-data. */
   secrets(): Promise<SecretStore>;
   /** The user's home folder: never deleted, even if --home points at it. */
@@ -67,7 +70,7 @@ export async function runUninstall(deps: UninstallDeps, o: UninstallOptions = {}
     deps.print(`${LABEL[s.status]}  ${s.detail}${s.fix ? `\n         fix: ${s.fix}` : ''}`);
   };
   const manual = [
-    `In Grok: delete the agentbridge connector at ${GROK_CONNECTORS_URL} (signed in: open the connector, then Remove) and the "Inbox from agentbridge" routine for each bot you added. Do it yourself: agentbridge cannot reach them and Grok will not delete them. If you reinstall later, a leftover connector keeps sending Grok's replies to an address no bridge reads.`,
+    `In Grok: delete the agentbridge plugin (formerly "connector") at ${GROK_PLUGINS_URL} (signed in: open the plugin, then Remove) and the "Inbox from agentbridge" routine for each bot you added. Do it yourself: agentbridge cannot reach them and Grok will not delete them. If you reinstall later, a leftover plugin keeps sending Grok's replies to an address no bridge reads.`,
     `Last: npm uninstall -g ${NPM_PACKAGE}`,
   ];
 
@@ -129,6 +132,18 @@ export async function runUninstall(deps: UninstallDeps, o: UninstallOptions = {}
       step(r.removed.length ? { id: 'deny_rules', status: 'removed', detail: `${r.removed.length} agentbridge deny rules from ${r.path}` } : { id: 'deny_rules', status: 'absent', detail: `agentbridge deny rules (none in ${r.path})` });
     } catch (e) {
       step({ id: 'deny_rules', status: 'failed', detail: `deny rules: ${(e as Error).message}`, fix: `remove the "Bash(agentbridge …)" and "Edit(~/.agentbridge/**)" entries from permissions.deny in ${deps.claudeSettingsPath}` });
+    }
+
+    // 6b. the Codex CLI block `add codex` wrote (MCP server and hooks pointing at this package); the user's other Codex settings stay
+    if (deps.codex) {
+      try {
+        const r = deps.codex();
+        if (!r.ok) step({ id: 'codex', status: 'failed', detail: `Codex CLI setup: ${r.message}`, fix: 'agentbridge remove codex' });
+        else if (r.changed) step({ id: 'codex', status: 'removed', detail: `Codex CLI setup (agentbridge MCP server and 7 hooks) from ${r.path}; your other Codex settings are kept` });
+        else step({ id: 'codex', status: 'absent', detail: `Codex CLI setup (not in ${r.path})` });
+      } catch (e) {
+        step({ id: 'codex', status: 'failed', detail: `Codex CLI setup: ${(e as Error).message}`, fix: 'agentbridge remove codex, or delete the "# >>> agentbridge" block from ~/.codex/config.toml' });
+      }
     }
 
     // 7. data: only with --purge-data

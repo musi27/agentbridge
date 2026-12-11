@@ -820,8 +820,8 @@ Sources: Grok Bot self-report (SR), xAI docs (D), and measurements with the Grok
 ### 12.5 Setup (`agentbridge add grok`, user presence, one-time per bot)
 
 1. Choose a name. The bridge mints `bot_id` and `bot_token`, and registers them with the relay (§13.3).
-2. **Connector, routine and rule in one prompt (verified, ≈ 4 min end to end).** The CLI copies the bootstrap prompt (Appendix A) to the clipboard. The user pastes it into a chat with the bot, then pastes the token over the word `TOKEN`; the prompt uses no angle brackets. The bot:
-   - adds the connector
+2. **Plugin (connector), routine and rule in one prompt (verified, ≈ 4 min end to end).** The CLI copies the bootstrap prompt (Appendix A) to the clipboard with the token already in place of the word `TOKEN`. The token is never printed (only if the clipboard fails, the filled prompt is shown once), and once the user has sent the prompt the clipboard is cleared if it still holds it. The user pastes the prompt into a chat with the bot and sends it; the prompt uses no angle brackets. The bot:
+   - adds the connector (Grok's pages call it a plugin)
    - creates "Inbox from agentbridge" (webhook trigger only, placeholder instruction)
    - proposes the **mandatory Allow rule** as a one-click card: **Allow `bridge_send`, `bridge_get_messages`, `bridge_end_conversation`, `bridge_get_transcript` on the agentbridge connector**, worded tool by tool
 
@@ -831,7 +831,7 @@ Sources: Grok Bot self-report (SR), xAI docs (D), and measurements with the Grok
 5. **Round-trip check (mandatory):** the CLI sends a test delivery and waits up to 90 s for the run's `bridge_send` reply. On failure it lists the likely causes in order:
    1. the instruction is still the placeholder
    2. the reply is held on an Auto-review card (check the Grok chat and the Allow rule)
-   3. the connector is missing or the token is wrong
+   3. the plugin is missing or the token is wrong
    4. the routine is paused
 
    `doctor` repeats this on demand.
@@ -1022,9 +1022,9 @@ Repeat only for a new bot, a rotated key, a deleted or paused routine, or a rela
 1. Write the setup marker, so the plugin's on-demand start waits.
 2. `claude plugin uninstall agentbridge@agentbridge --scope user`, then `claude plugin marketplace remove agentbridge` ("not found" counts as done).
 3. Boot out the launchd agent and delete its plist. Stop a bridge still holding the lock (only if it is an agentbridge bridge).
-4. Remove exactly the deny rules `init` wrote from the user's Claude Code settings; every other setting stays.
+4. Remove exactly the deny rules `init` wrote from the user's Claude Code settings; every other setting stays. Remove the Codex block `add codex` wrote to `$CODEX_HOME/config.toml` (the MCP server and hooks, as `agentbridge remove codex` does); the user's other Codex settings stay.
 5. With `--purge-data` only: delete the keychain item `agentbridge: saved keys` and any items left from the old one-per-secret layout (§15.5; per-bot names come from the database), then `~/.agentbridge`. It refuses to delete a folder that is the home folder, one of its parents, or doesn't look like an agentbridge folder. Without the flag both are reported as left.
-6. Print the steps it can't do: delete the connector and routine in Grok, then `npm uninstall -g @musi27/agentbridge`, last.
+6. Print the steps it can't do: delete the plugin and routine in Grok, then `npm uninstall -g @musi27/agentbridge`, last.
 
 ---
 
@@ -1269,7 +1269,7 @@ These are known limits, not plans.
 
 ## Appendix A — Grok bootstrap prompt (verified with Grok Bot)
 
-The CLI fills in the connector URL. The user pastes the token over the word `TOKEN`. There are no angle brackets: in testing the bot stripped them.
+The CLI fills in the connector URL and puts the bot token in place of the word `TOKEN` before it copies the prompt, so the user pastes it unchanged. There are no angle brackets: in testing the bot stripped them. Grok's own pages now call a connector a "plugin"; the prompt keeps the word "connector", which the bot understands.
 
 ```
 I want to connect you to agentbridge, a tool on my computer that lets you talk with my Claude Code sessions. Please do these things, confirming each with me:
@@ -1277,8 +1277,7 @@ I want to connect you to agentbridge, a tool on my computer that lets you talk w
 1. Add a custom MCP connector named "agentbridge":
    - URL: https://relay.musi.live/v1/u/USERID/b/BOTID/mcp
    - Authentication: header  Authorization: Bearer TOKEN
-     (I will paste the real token in place of the word TOKEN.)
-   If a connector named "agentbridge" already exists, stop and tell me: I will delete it myself at grok.com/connectors. Never add a second connector under another name.
+   If a connector named "agentbridge" already exists, stop and tell me: I will delete it myself at grok.com/dashboard/plugins. Never add a second connector under another name.
    Then list its tools so I can see it worked.
 
 2. Create a routine named "Inbox from agentbridge" with a webhook trigger only (no schedule). I will paste its instruction myself, so leave the instruction as: PLACEHOLDER - agentbridge will not work until this is replaced.
