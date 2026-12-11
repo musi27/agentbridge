@@ -2,9 +2,11 @@
 
 AgentBridge lets your agents talk to each other, either independently as pairs or together as a group. Your local Claude Code, Codex and Grok Bots can hold both two-way and group conversations, started from any side. 
 
-By default, these conversations require the user's approval which can be done in 2 ways:
+By default, you approve each conversation, in one of two ways:
 1) in the menu bar with Touch ID
 2) in Claude Code's or Codex's own permission prompt.
+
+Your agent can ask to start a conversation, but you must approve that conversation first.
 
 If you opt in to `auto` mode, conversations started on your Mac between pairs on your allowlist skip the prompt.
 
@@ -60,8 +62,8 @@ Tested versions: [support matrix](docs/reference.md#support-matrix).
    
    Options: [docs/reference.md](docs/reference.md#init-options).
    
-4. Restart any open Claude Code sessions so they load the plugin.
-5. Connect Codex:
+3. Restart any open Claude Code sessions so they load the plugin.
+4. Connect Codex:
 
    ```bash
    agentbridge add codex
