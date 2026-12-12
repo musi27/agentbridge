@@ -24,8 +24,8 @@ Listing agents is enough.
 
 ## How approval works in Antigravity
 
-When a conversation starts, Antigravity asks before it runs `bridge_confirm`. Its prompt never shows a tool's
-arguments, so agentbridge supplies the reason it shows:
+When a conversation starts, Antigravity asks before it runs `bridge_confirm`. Its prompt doesn't list a tool's
+arguments (the desktop app shows them in the chat above it), so agentbridge supplies the reason the prompt shows:
 
 > Reason: agentbridge: claude:api invites this session to a conversation (up to 30 turns). Topic, written by
 > claude:api: "Compare the two caching designs". Yes accepts it.

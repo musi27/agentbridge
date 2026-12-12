@@ -784,7 +784,7 @@ session's hooks fetch deliveries from the bridge.
   counts as `handed_off`.
 - **Standing instruction:** MCP `instructions` don't reach the model. The bridge answers an Antigravity SessionStart
   `session_event` with `context` (Appendix C, Antigravity variant), which the hook injects as a system message.
-- **Approval:** Antigravity's prompt for a tool shows the hook's `reason` and the tool's name, never its arguments.
+- **Approval:** Antigravity's prompt for a tool shows the hook's `reason` and the tool's name, not its arguments (the desktop app shows them in the chat above the prompt).
   The PreToolUse hook approves agentbridge's other tools (`auto_approve`) and, for `bridge_confirm` (lazy
   `call_mcp_tool`, or `mcp_agentbridge_bridge_confirm` where the CLI calls it directly), asks the bridge with `confirm_check`. The bridge answers
   `force_ask` with a reason built from the approval as issued (peer, turn limit, topic), or `deny` when the approval

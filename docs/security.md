@@ -69,7 +69,7 @@ first three arguments, each cut to 60 characters, so `bridge_confirm` takes copi
 
 ### Google Antigravity
 
-Antigravity's prompt never shows a tool's arguments, so agentbridge's PreToolUse hook makes it ask before every
+Antigravity's permission prompt doesn't list a tool's arguments, so agentbridge's PreToolUse hook makes it ask before every
 `bridge_confirm`, with a reason built from the approval as issued. A confirm counts only if that hook asked for it
 ([setup-antigravity.md](setup-antigravity.md#how-approval-works-in-antigravity)). Sessions that skip prompts
 (`--dangerously-skip-permissions`, Tool Permission "always-proceed") count as bypass mode. The bridge can't see
