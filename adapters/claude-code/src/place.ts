@@ -14,7 +14,7 @@ export type RunsIn = 'terminal' | 'claude_app' | null;
 
 /** Programs inherit the variables of whatever started them, so a variable counts only when the session itself runs in
  *  that terminal (it has a tty, and no other terminal or tmux in between) or was started by the Claude app itself. */
-export function sessionPlace(env: Env, host: 'claude' | 'codex', runs: RunsIn): string | undefined {
+export function sessionPlace(env: Env, host: 'claude' | 'codex' | 'antigravity', runs: RunsIn): string | undefined {
   if (runs === 'claude_app') return host === 'claude' && env.CLAUDE_CODE_HOST_SESSION_ID ? `claude_app:${env.CLAUDE_CODE_HOST_SESSION_ID}` : undefined;
   if (runs !== 'terminal') return undefined;
   const program = env.TERM_PROGRAM ?? '';

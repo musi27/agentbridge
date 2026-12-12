@@ -6,7 +6,7 @@ import { LIMITS } from './limits.ts';
 import { APPROVAL_PEER_RE } from './address.ts';
 
 export const zUlid = z.string().regex(ULID_RE, 'expected ULID');
-export const zAddress = z.string().regex(/^(claude|grok|fake|codex):[A-Za-z0-9_-]{1,64}$/, 'expected <agent>:<name>');
+export const zAddress = z.string().regex(/^(claude|grok|fake|codex|antigravity):[A-Za-z0-9_-]{1,64}$/, 'expected <agent>:<name>');
 /** An approval's `peer`: one address, or a group's member list (see APPROVAL_PEER_SRC). */
 export const zApprovalPeer = z.string().max(400).regex(APPROVAL_PEER_RE, 'expected an address or a member list');
 export const zTopic = z.string().min(1).max(LIMITS.topicChars * 4); // raw input; sanitizeLabel caps to 120 code points

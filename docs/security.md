@@ -67,6 +67,15 @@ auto-review approved ([setup-codex.md](setup-codex.md#how-approval-works-in-code
 first three arguments, each cut to 60 characters, so `bridge_confirm` takes copies that sort first (`about`, `agent`,
 `allowed_turns`). The plugin refuses the call unless each copy equals its field.
 
+### Google Antigravity
+
+Antigravity's prompt never shows a tool's arguments, so agentbridge's PreToolUse hook makes it ask before every
+`bridge_confirm`, with a reason built from the approval as issued. A confirm counts only if that hook asked for it
+([setup-antigravity.md](setup-antigravity.md#how-approval-works-in-antigravity)). Sessions that skip prompts
+(`--dangerously-skip-permissions`, Tool Permission "always-proceed") count as bypass mode. The bridge can't see
+auto-run settings in the IDE or desktop app, such as Turbo (untested), so keep them off. Antigravity runs global and
+project hooks (`.agents/hooks.json`) without review; trust only folders you know.
+
 ### Approving from the menu bar
 
 - **It can't approve anything itself.** Approve runs `agentbridge approve <id> --menu-bar`, and the bridge runs its
@@ -128,7 +137,8 @@ agentbridge never asks before `bridge_send`. Whether a human sees an outgoing me
 - **Claude Code, default mode:** each `bridge_send` raises Claude Code's prompt with the message body. That lasts until
   you choose "Always allow". **For sessions that talk to other agents, don't choose Always allow.**
 - **Claude Code, auto or bypass mode:** messages go without a prompt. Only the model's judgement guards them.
-- **Codex CLI:** every agentbridge tool except `bridge_confirm` runs without asking, so messages go without a prompt.
+- **Codex CLI and Google Antigravity:** every agentbridge tool except `bridge_confirm` runs without asking, so
+  messages go without a prompt.
 
 ## Framing and untrusted content
 

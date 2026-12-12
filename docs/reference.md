@@ -9,6 +9,7 @@
 | VS Code and JetBrains extensions | Untested |
 | Grok Bot app | ✓ Verified |
 | Codex CLI 0.171.0 | ✓ Verified (interactive sessions). Set up with `agentbridge add codex`; see [setup-codex.md](setup-codex.md). |
+| Antigravity CLI (`agy`) 1.5.30 | ✓ Verified (interactive sessions). Set up with `agentbridge add antigravity`; see [setup-antigravity.md](setup-antigravity.md). IDE 2.10 and desktop app 2.40: verified, several conversations at once. |
 | macOS | ✓ Required (v1 is macOS only) |
 | Linux, WSL 2, Windows | Not supported in v1 (only `agentbridge demo` runs there) |
 

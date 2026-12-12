@@ -63,6 +63,8 @@ export interface InitDeps {
   version?: string;
   /** Re-write the Codex block when `add codex` set it up before (null: not set up). Optional. */
   refreshCodex?(): { ok: boolean; changed: boolean; message: string } | null;
+  /** Re-write the Antigravity entries when `add antigravity` set them up before (null: not set up). Optional. */
+  refreshAntigravity?(): { ok: boolean; changed: boolean; message: string } | null;
   /** Ask a manually started bridge to stop (IPC cli.stop; it runs its own presence check). */
   stopBridge(): Promise<void>;
   /** Start a bridge without the login service (restores a manually started bridge init stopped). */
@@ -372,6 +374,16 @@ export async function runInit(deps: InitDeps, o: InitOptions = {}): Promise<Init
       if (c) step({ id: 'codex', ok: c.ok, detail: c.changed ? `${c.message}; restart open Codex sessions to load it, and trust any new "agentbridge: …" hook in Codex's /hooks` : c.message, ...(c.ok ? {} : { fix: 'agentbridge add codex' }) }, deps, steps);
     } catch (e) {
       step({ id: 'codex', ok: false, detail: `could not refresh the Codex setup: ${(e as Error).message}`, fix: 'agentbridge add codex' }, deps, steps);
+    }
+  }
+
+  // 10a. Antigravity: the same for the entries `add antigravity` wrote (§11b)
+  if (deps.refreshAntigravity) {
+    try {
+      const c = deps.refreshAntigravity();
+      if (c) step({ id: 'antigravity', ok: c.ok, detail: c.changed ? `${c.message}; new Antigravity sessions load it` : c.message, ...(c.ok ? {} : { fix: 'agentbridge add antigravity' }) }, deps, steps);
+    } catch (e) {
+      step({ id: 'antigravity', ok: false, detail: `could not refresh the Antigravity setup: ${(e as Error).message}`, fix: 'agentbridge add antigravity' }, deps, steps);
     }
   }
 

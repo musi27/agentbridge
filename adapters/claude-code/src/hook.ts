@@ -8,6 +8,10 @@ import { runsIn, sessionPlace } from './place.ts';
 import { findCli, setupInProgress, startBridgeDetached } from './start-bridge.ts';
 import { isOwnTool, promptSummary, toolLabel } from './prompt-summary.ts';
 import { PLUGIN_VERSION } from './version.ts';
+import { agentbridgeToolCall, continueOutput, injectOutput, toHookInput, toolDecision } from './antigravity.ts';
+import type { AntigravityHookInput } from './antigravity.ts';
+
+export type HookHost = 'claude' | 'codex' | 'antigravity';
 
 /** The fields of Claude Code's hook input we use (M0 V3 lists what each event carries). */
 export interface HookInput {
@@ -26,7 +30,7 @@ export interface HookInput {
 
 export interface SessionEventParams {
   event: 'start' | 'end' | 'state' | 'prompt';
-  host?: 'codex';
+  host?: 'codex' | 'antigravity';
   claude_pid: number;
   session_id: string;
   source?: 'startup' | 'resume' | 'clear' | 'compact' | 'fork';
@@ -50,7 +54,7 @@ const STATE_EVENTS = new Set(['UserPromptSubmit', 'PreToolUse', 'Stop']);
 
 /** Map one hook input to a `session_event`; null for events we don't report or inputs without a session id.
  *  `now`: when the prompt was asked (the hook process's start), for a PermissionRequest. */
-export function buildSessionEvent(input: HookInput, claudePid: number, host: 'claude' | 'codex' = 'claude', now: number = Date.now()): SessionEventParams | null {
+export function buildSessionEvent(input: HookInput, claudePid: number, host: HookHost = 'claude', now: number = Date.now()): SessionEventParams | null {
   const name = input.hook_event_name;
   if (typeof input.session_id !== 'string' || !input.session_id || !Number.isInteger(claudePid) || claudePid <= 0) return null;
   let event: SessionEventParams['event'];
@@ -62,7 +66,7 @@ export function buildSessionEvent(input: HookInput, claudePid: number, host: 'cl
     if (typeof input.tool_name !== 'string' || !input.tool_name || isOwnTool(input.tool_name)) return null;
     event = 'prompt';
   } else return null;
-  const p: SessionEventParams = { event, claude_pid: claudePid, session_id: input.session_id, ...(host === 'codex' ? { host } : {}) };
+  const p: SessionEventParams = { event, claude_pid: claudePid, session_id: input.session_id, ...(host !== 'claude' ? { host } : {}) };
   if (event === 'start' && (SOURCES as readonly string[]).includes(input.source ?? '')) p.source = input.source as NonNullable<SessionEventParams['source']>;
   // SessionStart/SessionEnd carry no permission_mode (M0 V3); the bridge keeps the mode `unknown` until a state event.
   // A mode string this version does not know is reported as `unknown`, which holds deliveries (fail closed, §8.4).
@@ -112,8 +116,10 @@ export interface RunHookDeps {
   startWaitMs?: number;
   /** Budget for one hello + session_event exchange (default 700 ms; tests that check payloads pass more). */
   eventTimeoutMs?: number;
-  /** Which host ran the hook (`--host=codex` in the hook command); default Claude Code. */
-  host?: 'claude' | 'codex';
+  /** Which host ran the hook (`--host=codex` / `--host=antigravity` in the hook command); default Claude Code. */
+  host?: HookHost;
+  /** Antigravity: budget for a Stop hook's take_deliveries (the bridge may wait for a reply). */
+  stopWaitMs?: number;
   /** When the host started this hook (PermissionRequest: when its prompt was asked); default now. */
   askedAt?: number;
 }
@@ -122,7 +128,8 @@ export interface RunHookDeps {
 export const CODEX_START_TIMEOUT_MS = 4000;
 
 /** A message for the user/model in the host's hook output format. Codex reads additionalContext, not systemMessage. */
-function hookMessage(host: 'claude' | 'codex', text: string, event = 'SessionStart'): string {
+function hookMessage(host: HookHost, text: string, event = 'SessionStart'): string {
+  if (host === 'antigravity') return injectOutput(text);
   return host === 'codex'
     ? JSON.stringify({ hookSpecificOutput: { hookEventName: event, additionalContext: text } })
     : JSON.stringify({ systemMessage: text });
@@ -135,17 +142,24 @@ export async function runHook(stdin: string, deps: RunHookDeps = {}): Promise<st
   if (!input || typeof input !== 'object') return '';
   const env = deps.env ?? process.env;
   const host = deps.host ?? 'claude';
+  if (host === 'antigravity') return runAntigravityHook(input as AntigravityHookInput, deps);
+  return runMapped(input, deps, host);
+}
+
+/** One Claude Code / Codex hook event, or an Antigravity one mapped to Claude Code's names. */
+async function runMapped(input: HookInput, deps: RunHookDeps, host: HookHost): Promise<string> {
+  const env = deps.env ?? process.env;
   const params = buildSessionEvent(input, deps.ppid ?? process.ppid, host, deps.askedAt);
   if (!params) return '';
   // report and go: never a decision (no output), never a bridge start, never a wait. The host shows its own prompt.
   if (params.event === 'prompt') { await sendSessionEvent(bridgeSocketPath(env), params, deps.eventTimeoutMs ?? PROMPT_EVENT_TIMEOUT_MS); return ''; }
-  if (host === 'codex' && params.event === 'start') {
+  if (host !== 'claude' && params.event === 'start') {
     const place = sessionPlace(env, host, runsIn(params.claude_pid));
     if (place) params.place = place;
   }
   const socket = bridgeSocketPath(env);
   let context = '';
-  const codexStart = host === 'codex' && params.event === 'start';
+  const codexStart = host !== 'claude' && params.event === 'start';
   const onContext = codexStart ? (t: string): void => { context = t; } : undefined;
   const first = await sendSessionEvent(socket, params, deps.eventTimeoutMs ?? (codexStart ? CODEX_START_TIMEOUT_MS : undefined), onContext);
   if (context) return hookMessage(host, context);
@@ -171,3 +185,66 @@ export async function runHook(stdin: string, deps: RunHookDeps = {}): Promise<st
   // Still starting: the MCP server registers on its own once it is up, and the next hook event carries the session id.
   return '';
 }
+
+/** A PreToolUse exchange for bridge_confirm (Antigravity): the bridge reads the session's settings and command line. */
+export const CONFIRM_CHECK_TIMEOUT_MS = 1500;
+/** PreInvocation: hand over what waits, without holding up the model call for long. */
+export const TAKE_INVOCATION_TIMEOUT_MS = 700;
+
+/** One request on a short-lived hook connection; null when the bridge isn't there or fails. */
+async function hookRequest(socketPath: string, method: string, params: unknown, timeoutMs: number): Promise<unknown> {
+  const deadline = Date.now() + timeoutMs;
+  const left = (): number => Math.max(1, deadline - Date.now());
+  let conn: IpcConnection;
+  try { conn = await connectIpc(socketPath, { connectTimeoutMs: left() }); } catch { return null; }
+  try {
+    await conn.request('hello', { protocol: HOOK_IPC_PROTOCOL, client: 'hook', client_version: PLUGIN_VERSION }, left());
+    return await conn.request(method, params, left());
+  } catch { return null; } finally { conn.close(); }
+}
+
+const textsOf = (res: unknown): string[] => {
+  const t = res && typeof res === 'object' ? (res as { texts?: unknown }).texts : undefined;
+  return Array.isArray(t) ? t.filter((x): x is string => typeof x === 'string' && x.length > 0) : [];
+};
+
+/**
+ * Antigravity hooks (§11b). SessionStart: register and inject the standing instruction. PreInvocation: the session
+ * works; inject what waits. Stop: the turn ended; continue it with what waits, or with a reply the session expects
+ * (the bridge may hold this hook for LIMITS.antigravityReplyWaitMs). PreToolUse: approve agentbridge's own tools
+ * without a prompt, except bridge_confirm, which always asks the user (or is denied if this session wouldn't ask).
+ */
+async function runAntigravityHook(a: AntigravityHookInput, deps: RunHookDeps): Promise<string> {
+  const env = deps.env ?? process.env;
+  const socket = bridgeSocketPath(env);
+  const pid = deps.ppid ?? process.ppid;
+  if (a.hookEventName === 'PreToolUse') {
+    const call = agentbridgeToolCall(a.toolCall);
+    if (!call) return toolDecision('allow');
+    if (call.tool !== 'bridge_confirm') return toolDecision('auto_approve');
+    const approvalId = call.args['approval_id'];
+    if (typeof a.conversationId !== 'string' || typeof approvalId !== 'string') return toolDecision('deny', 'agentbridge: bridge_confirm needs the approval_id agentbridge gave you.');
+    const res = await hookRequest(socket, 'confirm_check', { claude_pid: pid, session_id: a.conversationId, approval_id: approvalId }, deps.eventTimeoutMs ?? CONFIRM_CHECK_TIMEOUT_MS) as { decision?: unknown; reason?: unknown } | null;
+    if (res && (res.decision === 'force_ask' || res.decision === 'deny') && typeof res.reason === 'string') return toolDecision(res.decision, res.reason);
+    return toolDecision('deny', 'agentbridge: the bridge did not answer, so this approval cannot be shown to the user now. Check `agentbridge status`, then call bridge_confirm again.');
+  }
+  const input = toHookInput(a);
+  if (!input) return '';
+  if (input.hook_event_name === 'SessionStart') return runMapped(input, deps, 'antigravity');
+  const params = buildSessionEvent(input, pid, 'antigravity');
+  if (!params) return '';
+  if (input.hook_event_name === 'UserPromptSubmit') {
+    await sendSessionEvent(socket, params, deps.eventTimeoutMs);
+    const texts = textsOf(await hookRequest(socket, 'take_deliveries', { claude_pid: pid, session_id: params.session_id, phase: 'invocation' }, TAKE_INVOCATION_TIMEOUT_MS));
+    return texts.length ? injectOutput(texts.join('\n\n')) : '';
+  }
+  // Stop: idle while the bridge holds this hook for an expected reply; working again if something came
+  await sendSessionEvent(socket, params, deps.eventTimeoutMs);
+  const texts = textsOf(await hookRequest(socket, 'take_deliveries', { claude_pid: pid, session_id: params.session_id, phase: 'stop' }, deps.stopWaitMs ?? STOP_TAKE_TIMEOUT_MS));
+  if (!texts.length) return '';
+  await sendSessionEvent(socket, { ...params, phase: 'working' }, deps.eventTimeoutMs);
+  return continueOutput(texts.join('\n\n'));
+}
+
+/** A Stop hook's take_deliveries: the bridge's reply wait plus room to answer (hooks.json gives the hook more). */
+export const STOP_TAKE_TIMEOUT_MS = 5 * 60 * 1000 + 10_000;

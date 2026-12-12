@@ -61,6 +61,7 @@ Unprivileged:
     (schema: https://github.com/musi27/agentbridge/blob/main/docs/status-json.md)
 Setup:
   init [--skip-panel] | add codex | remove codex   (add codex: connect Codex CLI sessions; edits ~/.codex/config.toml)
+  add antigravity | remove antigravity   (connect Google Antigravity; edits ~/.gemini/config/mcp_config.json and hooks.json)
   panel [start|stop|status]   menu-bar panel: what waits on you, your agents and their conversations (read-only)
     on by default (init starts it at login); panel stop turns it off for good, panel start turns it back on
 Privileged (Touch ID / password, checked by the bridge):
@@ -127,6 +128,7 @@ function human(cmd: string, r: unknown, print: Print): void {
 /** `doctor` without a running bridge: bridge status + Claude Code, helper, launchd and relay reachability. */
 async function offlineDoctor(home: string | undefined): Promise<Array<{ id: string; ok: boolean; detail: string; fix?: string }>> {
   const { platformDoctor } = await import('../doctor.ts');
+  const { antigravityDoctor } = await import('../init/antigravity.ts');
   const presence = await import('@agentbridge/presence');
   const { ClaudeCodeAdapter } = await import('@agentbridge/adapter-claude-code');
   const { DEFAULT_POLICY, rowsToPolicy } = await import('../policy/policy.ts');
@@ -147,7 +149,7 @@ async function offlineDoctor(home: string | undefined): Promise<Array<{ id: stri
   const kc = process.platform === 'darwin' ? new presence.MacKeychainStore() : null;
   return [
     { id: 'bridge', ok: false, detail: 'the bridge is not running (relay identity and session checks need it)', fix: 'agentbridge start' },
-    ...await platformDoctor({ claude: () => claude.doctor(), helper: () => presence.verifyHelper(), launchd: () => launchd.status(), launchdProgram: () => launchdProgramChecks(launchd.plistPath), launchdOwner: async () => ownerCheck(await launchdOwner(launchd.serviceTarget, resolvePaths(home).lock, pidAlive)), ...(kc ? { keychain: { service: kc.service, leftovers: async () => kc.leftovers(await knownSecretNames(paths.db)) } } : {}), relay: { policy: () => policy, secrets: null } }),
+    ...await platformDoctor({ claude: () => claude.doctor(), helper: () => presence.verifyHelper(), launchd: () => launchd.status(), launchdProgram: () => launchdProgramChecks(launchd.plistPath), launchdOwner: async () => ownerCheck(await launchdOwner(launchd.serviceTarget, resolvePaths(home).lock, pidAlive)), antigravity: () => antigravityDoctor(), ...(kc ? { keychain: { service: kc.service, leftovers: async () => kc.leftovers(await knownSecretNames(paths.db)) } } : {}), relay: { policy: () => policy, secrets: null } }),
   ];
 }
 
@@ -157,6 +159,15 @@ async function codexSetup(cmd: 'add' | 'remove', print: Print): Promise<number> 
   const r = cmd === 'add' ? addCodex() : removeCodex();
   print(`${r.ok ? 'ok  ' : 'FAIL'} ${r.message}`);
   if (r.ok && r.changed) print(cmd === 'add' ? `(a copy of the previous file is in ${r.path}.agentbridge-backup)\n\n${CODEX_NEXT_STEPS.join('\n')}` : 'Restart any open Codex sessions to drop the agentbridge tools.');
+  return r.ok ? 0 : 1;
+}
+
+/** `agentbridge add antigravity` / `remove antigravity` (§11b): edits only the `agentbridge` keys in ~/.gemini/config. */
+async function antigravitySetup(cmd: 'add' | 'remove', print: Print): Promise<number> {
+  const { addAntigravity, removeAntigravity, ANTIGRAVITY_NEXT_STEPS } = await import('../init/antigravity.ts');
+  const r = cmd === 'add' ? addAntigravity() : removeAntigravity();
+  print(`${r.ok ? 'ok  ' : 'FAIL'} ${r.message}`);
+  if (r.ok && r.changed) print(cmd === 'add' ? `(copies of files agentbridge changed are next to them, ending in .agentbridge-backup)\n\n${ANTIGRAVITY_NEXT_STEPS.join('\n')}` : 'Start new Antigravity sessions to drop the agentbridge tools; open ones keep them until they end.');
   return r.ok ? 0 : 1;
 }
 
@@ -335,6 +346,7 @@ export async function runService(home: string | undefined, print: Print): Promis
   const { startBridge } = await import('../service.ts');
   const { loadPlatform } = await import('../platform.ts');
   const { platformDoctor } = await import('../doctor.ts');
+  const { antigravityDoctor } = await import('../init/antigravity.ts');
   const { startServiceRelay } = await import('../relay/attach.ts');
   const presence = await import('@agentbridge/presence');
   const { ClaudeCodeAdapter } = await import('@agentbridge/adapter-claude-code');
@@ -373,7 +385,7 @@ export async function runService(home: string | undefined, print: Print): Promis
       claude: () => claude.doctor(),
       helper: () => presence.verifyHelper(),
       launchd: () => launchd.status(),
-      launchdProgram: () => launchdProgramChecks(launchd.plistPath), launchdOwner: async () => ownerCheck(await launchdOwner(launchd.serviceTarget, resolvePaths(home).lock, pidAlive)),
+      launchdProgram: () => launchdProgramChecks(launchd.plistPath), launchdOwner: async () => ownerCheck(await launchdOwner(launchd.serviceTarget, resolvePaths(home).lock, pidAlive)), antigravity: () => antigravityDoctor(),
       ...(platform.secrets.leftovers ? { keychain: { service: presence.KEYCHAIN_SERVICE, leftovers: async () => platform.secrets.leftovers!(await (await import('../init/secret-names.ts')).knownSecretNames(paths.db)) } } : {}),
       relay: { policy: () => (svc.engine.policyStore.current().ok ? svc.engine.policyStore.policy() : null), secrets: platform.secrets, connected: () => relay?.client.connected ?? null },
     }),
@@ -494,6 +506,7 @@ export async function main(argv: readonly string[], print: Print = stdoutPrint, 
     if (p.cmd === 'start') { print(await startDetached(p.home)); return 0; }
     if (p.cmd === 'serve') { await serve(p.home, print); return -1; }
     if ((p.cmd === 'add' || p.cmd === 'remove') && p.args[0] === 'codex') return await codexSetup(p.cmd, print);
+    if ((p.cmd === 'add' || p.cmd === 'remove') && p.args[0] === 'antigravity') return await antigravitySetup(p.cmd, print);
     const req = toRequest(p);
     const socket = resolvePaths(p.home).socket;
     // interactive Grok flows (§12.5, §12.6); --json is not offered for them

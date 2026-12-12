@@ -16,6 +16,7 @@ import { applySetting } from '../policy/policy.ts';
 import { IpcClient } from '../ipc/client.ts';
 import { BRIDGE_VERSION } from '../version.ts';
 import { addCodex, removeCodex, BEGIN as CODEX_BEGIN, codexConfigPath } from './codex.ts';
+import { addAntigravity, antigravityConfigured, removeAntigravity } from './antigravity.ts';
 import { acquireLock } from '../service.ts';
 import type { Paths } from '../paths.ts';
 import { MARKETPLACE_NAME, type ClaudeRunner, type InitDeps, type PolicyAccess, type Prompter } from './init.ts';
@@ -186,6 +187,9 @@ export function realInitDeps(i: RealDepsInput): InitDeps {
       if (!existsSync(path) || !readFileSync(path, 'utf8').includes(CODEX_BEGIN)) return null;
       return addCodex({ env });
     },
+    refreshAntigravity() {
+      return antigravityConfigured(env) ? addAntigravity({ env }) : null;
+    },
     async stopBridge() {
       const c = await IpcClient.open(i.paths.socket, 'cli');
       try { await c.request('cli.stop', {}); } finally { c.close(); }
@@ -239,6 +243,8 @@ export function realUninstallDeps(i: RealUninstallInput): UninstallDeps {
     homeDir: env['HOME'] ?? homedir(),
     // CODEX_HOME, else ~/.codex under this env's HOME (tests pass a temp HOME and never reach the real ~/.codex)
     codex: () => removeCodex({ env: { ...env, CODEX_HOME: env['CODEX_HOME'] || join(env['HOME'] ?? homedir(), '.codex') } }),
+    // ~/.gemini/config under this env's HOME
+    antigravity: () => removeAntigravity({ env }),
   };
 }
 

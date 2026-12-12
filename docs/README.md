@@ -6,6 +6,8 @@
 |---|---|
 | [../README.md](../README.md) | What agentbridge is, requirements, install and first try, approvals, what it doesn't protect, limitations |
 | [setup-codex.md](setup-codex.md) | Connect Codex CLI sessions with `agentbridge add codex`, trust the hooks, and how approval works there |
+| [setup-antigravity.md](setup-antigravity.md) | Connect Google Antigravity sessions with `agentbridge add antigravity`, how approval and receiving work there |
+| [antigravity-research.md](antigravity-research.md) | What Antigravity's hooks, prompts and MCP support were tested to do, and why the adapter works the way it does |
 | [setup-grok.md](setup-grok.md) | Connect a Grok bot with `agentbridge add grok`, its limitations, and fixing round-trip failures |
 | [menu-bar.md](menu-bar.md) | The menu-bar panel: Needs you, conversations, agents, the window, turning it off |
 | [reference.md](reference.md) | Support matrix, `init` options and the most useful commands |

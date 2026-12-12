@@ -181,8 +181,10 @@ export class Pipeline {
         this.holdRest(participantId, row, 'cap'); return;
       }
       if (out.status === 'queued' || out.status === 'held_by_host') {
-        this.settle(row, { state: out.status, hold: 'closed', ...(out.reason ? { reason: out.reason } : {}), ...(out.hint ? { hint: out.hint } : {}) });
-        this.holdRest(participantId, row, 'closed'); return;
+        // held_by_host: the session is open but takes messages only when it asks for them (Antigravity, §11b)
+        const hold = out.status === 'held_by_host' ? 'host' : 'closed';
+        this.settle(row, { state: out.status, hold, ...(out.reason ? { reason: out.reason } : {}), ...(out.hint ? { hint: out.hint } : {}) });
+        this.holdRest(participantId, row, hold); return;
       }
       const f = out as Extract<DeliverOutcome, { status: 'failed' }>;
       if (f.retryable && attempts <= RETRY_BACKOFF_MS.length) {

@@ -177,6 +177,14 @@ test('M3: a paused Grok-started group is a "Needs you" row with Continue and End
   ]);
 });
 
+test('a message held for an idle Antigravity session says typing there releases it', async (t) => {
+  if (skip) return t.skip(skip);
+  const s = small() as { needs_you: unknown[] };
+  s.needs_you = [{ type: 'held_messages', agent: 'antigravity:web', hold: 'host', count: 2, text: '2 messages held until you type in that Antigravity session' }];
+  const r = (await model(s)).needs_you.find((n) => n.kind === 'held')!;
+  assert.deepEqual([r.verb, r.target, r.context], ['Type in', 'antigravity:web', '2 messages waiting until you type in that Antigravity session']);
+});
+
 interface Field { label: string; value: string; app?: string; note?: string }
 interface RequestRow { notification?: { title: string; body: string }; target: string; actions: Array<{ label: string; args: string[] | null }>; request?: { title: string; fields: Field[]; warnings: string[] } }
 const requestRows = async (s: unknown): Promise<RequestRow[]> => (await model(s) as unknown as { needs_you: RequestRow[] }).needs_you;

@@ -33,6 +33,8 @@ export interface UninstallDeps {
   marker: { write(): void; remove(): void };
   /** `agentbridge remove codex` (§11a): drops the managed block from $CODEX_HOME/config.toml and keeps the rest. */
   codex?: () => CodexSetupResult;
+  /** `agentbridge remove antigravity` (§11b): drops the `agentbridge` keys from ~/.gemini/config and keeps the rest. */
+  antigravity?: () => CodexSetupResult;
   /** Only called with --purge-data. */
   secrets(): Promise<SecretStore>;
   /** The user's home folder: never deleted, even if --home points at it. */
@@ -143,6 +145,18 @@ export async function runUninstall(deps: UninstallDeps, o: UninstallOptions = {}
         else step({ id: 'codex', status: 'absent', detail: `Codex CLI setup (not in ${r.path})` });
       } catch (e) {
         step({ id: 'codex', status: 'failed', detail: `Codex CLI setup: ${(e as Error).message}`, fix: 'agentbridge remove codex, or delete the "# >>> agentbridge" block from ~/.codex/config.toml' });
+      }
+    }
+
+    // 6c. the Antigravity entries `add antigravity` wrote; the user's other servers and hooks stay
+    if (deps.antigravity) {
+      try {
+        const r = deps.antigravity();
+        if (!r.ok) step({ id: 'antigravity', status: 'failed', detail: `Antigravity setup: ${r.message}`, fix: 'agentbridge remove antigravity' });
+        else if (r.changed) step({ id: 'antigravity', status: 'removed', detail: `Antigravity setup (agentbridge MCP server and hooks) from ${r.path}; your other Antigravity settings are kept` });
+        else step({ id: 'antigravity', status: 'absent', detail: `Antigravity setup (not in ${r.path})` });
+      } catch (e) {
+        step({ id: 'antigravity', status: 'failed', detail: `Antigravity setup: ${(e as Error).message}`, fix: 'agentbridge remove antigravity, or delete the "agentbridge" keys from ~/.gemini/config/mcp_config.json and hooks.json' });
       }
     }
 

@@ -1,11 +1,11 @@
 # agentbridge
 
-Two-way, human-approved conversations between your local Claude Code and Codex CLI sessions and your Grok Bot, started
-from any side. You approve every conversation yourself, in Claude Code's or Codex's own permission prompt, which the AI
+Two-way, human-approved conversations between your local Claude Code, Codex CLI and Google Antigravity sessions and your Grok Bot, started
+from any side. You approve every conversation yourself, in the agent's own permission prompt, which the AI
 can trigger but cannot answer. A small background service on your Mac (the bridge) does the work; a relay lets Grok, which runs in the
 cloud, reach it.
 
-**macOS only (v1). Not affiliated with xAI, SpaceX Super Intelligence, Cursor (Anysphere), Anthropic or OpenAI.**
+**macOS only (v1). Not affiliated with xAI, SpaceX Super Intelligence, Cursor (Anysphere), Anthropic, OpenAI or Google.**
 
 ## Try it
 
@@ -34,6 +34,8 @@ Then connect Codex CLI: `agentbridge add codex`, and trust the agentbridge hooks
 you start `codex`). Codex sessions show up as `codex:<folder>`, and you approve conversations in Codex's own Allow /
 Cancel prompt.
 
+Using Google Antigravity (the `agy` CLI, IDE or desktop app)? Run `agentbridge add antigravity`.
+
 Optional: connect a Grok bot (about 4 minutes): `agentbridge add grok`.
 
 First try: open a Codex session in one project folder and send it any message, so agentbridge sees it. Then, in a
@@ -48,7 +50,7 @@ npm uninstall -g @musi27/agentbridge
 ```
 
 `uninstall` needs one Touch ID / password check and works with the bridge stopped. It removes the plugin, the login
-service, the deny rules and the Codex block, and prints what is left for you to do in Grok (delete the plugin and the
+service, the deny rules and the Codex and Antigravity entries, and prints what is left for you to do in Grok (delete the plugin and the
 routine). `npm uninstall` then removes the program itself. If you connected Codex on 0.4.7 or earlier, run
 `agentbridge remove codex` before `uninstall`.
 

@@ -14,7 +14,7 @@ export function parseAddress(s: string): Address | null {
 }
 
 /** One address, as a regular-expression source (no anchors). */
-export const ADDRESS_SRC = '(?:claude|grok|fake|codex):[A-Za-z0-9_-]{1,64}';
+export const ADDRESS_SRC = '(?:claude|grok|fake|codex|antigravity):[A-Za-z0-9_-]{1,64}';
 /**
  * The `peer` of an approval (§7.3): one address; for a group start, the invited members ("codex:auth, grok:researcher");
  * for a group accept or extend, the inviter and the other members ("claude:api (+ codex:auth, grok:researcher)").

@@ -20,6 +20,8 @@ export interface PlatformDoctorOptions {
    * delete some (an item whose partition list lacks this helper's team), and the bridge does not retry those.
    */
   keychain?: { service: string; leftovers: () => Promise<string[]> };
+  /** Antigravity (§11b): null when `add antigravity` never ran. */
+  antigravity?: () => DoctorCheck | null;
   /** Relay checks need the policy (URL) and the identity keys. */
   relay?: { policy: () => Policy | null; secrets: SecretStore | null; fetch?: typeof fetch; connected?: () => boolean | null };
 }
@@ -44,6 +46,9 @@ export async function platformDoctor(o: PlatformDoctorOptions): Promise<DoctorCh
   }
   if (o.launchdProgram) {
     try { out.push(...(await o.launchdProgram())); } catch (e) { out.push({ id: 'launchd_program', ok: false, detail: `launchd plist check failed: ${(e as Error).message}` }); }
+  }
+  if (o.antigravity) {
+    try { const c = o.antigravity(); if (c) out.push(c); } catch (e) { out.push({ id: 'antigravity', ok: false, detail: `Antigravity check failed: ${(e as Error).message}` }); }
   }
   if (o.keychain) {
     try {

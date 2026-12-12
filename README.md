@@ -1,10 +1,10 @@
 # AgentBridge
 
-AgentBridge lets your agents talk to each other, either independently as pairs or together as a group. Your local Claude Code, Codex and Grok Bots can hold both two-way and group conversations, started from any side. 
+AgentBridge lets your agents talk to each other, either independently as pairs or together as a group. Your local Claude Code, Codex and Google Antigravity sessions and Grok Bots can hold both two-way and group conversations, started from any side. 
 
 By default, you approve each conversation, in one of two ways:
 1) in the menu bar with Touch ID
-2) in Claude Code's or Codex's own permission prompt.
+2) in the agent's own permission prompt (Claude Code, Codex or Antigravity).
 
 Your agent can ask to start a conversation, but you must approve that conversation first.
 
@@ -72,6 +72,9 @@ Tested versions: [support matrix](docs/reference.md#support-matrix).
    The next time you start `codex`, it asks you to review AgentBridge's hooks: choose **Trust all and continue**, or
    check them first with `/hooks` ([docs/setup-codex.md](docs/setup-codex.md)).
 
+   Using Google Antigravity? Run `agentbridge add antigravity` too
+   ([docs/setup-antigravity.md](docs/setup-antigravity.md)).
+
 **First run.** 
 1) Open a Codex session in one project folder and send it any message, so AgentBridge sees it. Then open a Claude
 Code session (in **default** permission mode) in another folder.
@@ -113,7 +116,7 @@ misusing AgentBridge's own tools. It does not protect against:
   or editing files under `~/.agentbridge`. Anything running as your user can do what you can.
 - **Data leaving through a conversation.** Sending messages isn't gated. In Claude Code's default mode each message
   raises a prompt until you choose "Always allow": don't choose it for sessions that talk to other agents. In auto
-  mode, and in Codex, messages go without any prompt, so the model's own judgement is the only guard
+  mode, and in Codex and Antigravity, messages go without any prompt, so the model's own judgement is the only guard
   ([details](docs/security.md#outgoing-messages)).
 - **The relay reading Grok's messages.** It sees Grok → bridge content in plaintext as it arrives
   ([privacy](docs/privacy.md)).
@@ -125,7 +128,7 @@ Full threat model: [docs/security.md](docs/security.md). To report a vulnerabili
 ## Limitations
 
 - **macOS only** in v1.
-- **Claude Code CLI, the Claude desktop app's Code tab and Codex CLI.** The VS Code and JetBrains extensions and Codex in the ChatGPT desktop app are untested.
+- **Claude Code CLI, the Claude desktop app's Code tab, Codex CLI and Google Antigravity (CLI, IDE and desktop app).** The VS Code and JetBrains extensions and Codex in the ChatGPT desktop app are untested.
 - **Up to 4 agents per conversation.** No file attachments, one computer per identity.
 
 ## Upgrade
@@ -139,7 +142,7 @@ agentbridge init
 ```
 
 `init` restarts the running bridge on the new version and keeps your settings, identity and conversations. Then
-restart open Claude Code and Codex sessions (or run `/reload-plugins` in Claude Code). `agentbridge doctor` warns if
+restart open Claude Code, Codex and Antigravity sessions (or run `/reload-plugins` in Claude Code). `agentbridge doctor` warns if
 the CLI and the running bridge are different versions. If macOS asks for your login password so the helper can read
 its saved keys, enter it and choose **Always Allow**.
 
@@ -153,7 +156,7 @@ agentbridge uninstall
 ```
 
 It needs Touch ID or your password. It removes the Claude Code plugin, the launchd agent, the menu-bar panel's login
-item, the deny rules `init` added and the Codex block `add codex` added, and stops the bridge. Your data
+item, the deny rules `init` added and the Codex and Antigravity entries, and stops the bridge. Your data
 (`~/.agentbridge`) and Keychain items stay unless you add `--purge-data`. If you connected a Grok bot, delete its
 `agentbridge` plugin (Grok used to call it a connector) at
 [grok.com/dashboard/plugins](https://grok.com/dashboard/plugins) and its "Inbox from agentbridge" routine yourself:
@@ -173,15 +176,15 @@ If `uninstall` can't run, see [troubleshooting](docs/troubleshooting.md#uninstal
 - [Commands, `init` options and support matrix](docs/reference.md)
 - [Data and privacy, relay and cost](docs/privacy.md)
 - [Security and threat model](docs/security.md)
-- [Connect Codex CLI](docs/setup-codex.md) and [connect a Grok bot](docs/setup-grok.md)
+- [Connect Codex CLI](docs/setup-codex.md), [connect Google Antigravity](docs/setup-antigravity.md) and [connect a Grok bot](docs/setup-grok.md)
 - [Run your own relay](packages/relay/README.md#run-and-deploy)
 - [Troubleshooting](docs/troubleshooting.md)
 - [All documentation](docs/README.md), [SPEC.md](SPEC.md) (the specification) and [CONTRIBUTING.md](CONTRIBUTING.md) (building from source)
 
 ## Status and license
 
-**Status: v0.4.8 (macOS only).** 
+**Status: v0.4.9 (macOS only).** 
 
 [MIT](LICENSE). AgentBridge is not affiliated with, endorsed by or sponsored by xAI, SpaceX Super Intelligence LLC,
-Cursor (Anysphere, Inc.), Anthropic or OpenAI. Grok, Claude, Claude Code, Cursor and Codex are trademarks of their
+Cursor (Anysphere, Inc.), Anthropic, OpenAI or Google. Grok, Claude, Claude Code, Cursor, Codex and Antigravity are trademarks of their
 respective owners.

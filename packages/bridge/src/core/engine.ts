@@ -17,6 +17,7 @@ import { DEFAULT_POLICY, isSelfHostedRelay, rulesOf, type Policy } from '../poli
 import type { PolicyStore } from '../policy/integrity.ts';
 import { Pipeline, type Gate, type Settled } from '../delivery/pipeline.ts';
 import { ClaudeLinkAdapter } from '../delivery/claude-adapter.ts';
+import { AntigravityAdapter } from '../delivery/antigravity-adapter.ts';
 import { ApprovalStore, type Approval, type StartContext } from './approvals.ts';
 import * as N from './notices.ts';
 import { readSessionTitle, sessionBaseName } from './session-label.ts';
@@ -29,9 +30,10 @@ import {
 } from './rules.ts';
 
 export { BRIDGE_VERSION } from '../version.ts';
-const LOCAL_AGENTS: ReadonlySet<AgentType> = new Set(['claude', 'codex', 'fake']);
+const LOCAL_AGENTS: ReadonlySet<AgentType> = new Set(['claude', 'codex', 'antigravity', 'fake']);
 /** Local sessions linked by an MCP server child process; they need a live link to receive (§10, §11a). */
-const isHost = (a: AgentType): boolean => a === 'claude' || a === 'codex';
+const isHost = (a: AgentType): boolean => a === 'claude' || a === 'codex' || a === 'antigravity';
+type Host = 'claude' | 'codex' | 'antigravity';
 const isLocal = (p: ParticipantRow): boolean => LOCAL_AGENTS.has(p.agent);
 const address = (p: ParticipantRow): string => `${p.agent}:${p.name}`;
 /** A group conversation (§6.7): members in conversation_members; its messages (to_id NULL) go to every member who joined. */
@@ -127,6 +129,9 @@ export class Engine {
   private readonly presence: PresenceChecker;
   private readonly adapters: Partial<Record<AgentType, Adapter>>;
   private readonly claudeAdapter: ClaudeLinkAdapter;
+  private readonly antigravityAdapter = new AntigravityAdapter();
+  /** Antigravity (§11b): approvals whose bridge_confirm prompt agentbridge's PreToolUse hook asked for, by approval id. */
+  private readonly antigravityAsked = new Map<string, { participant_id: string; at: number }>();
   private readonly inboundReader: (cwd: string | null) => Inbound;
   private readonly transcriptExists: (path: string) => boolean;
   private readonly deliveryWaitMs: number;
@@ -177,7 +182,7 @@ export class Engine {
       store: this.store, clock: this.clock,
       hooks: {
         gate: (d, p) => this.gate(d, p),
-        adapterFor: (p) => (isHost(p.agent) ? this.claudeAdapter : this.adapters[p.agent]),
+        adapterFor: (p) => this.adapterFor(p.agent),
         refFor: (p) => this.refFor(p),
         onSettled: (d, s, prev) => this.onSettled(d, s, prev),
         onError: (where, e) => this.event('error', 'internal_error', { where, error: String((e as Error)?.stack ?? e).slice(0, 500) }),
@@ -333,7 +338,7 @@ export class Engine {
   }
 
   /** Hook → bridge (§10). The IPC layer has already checked the peer is a child of claude_pid (best effort). */
-  sessionEvent(e: { event: 'start' | 'end' | 'state' | 'prompt'; host?: 'claude' | 'codex' | undefined; claude_pid: number; shared_session?: string | undefined; session_id: string; source?: string | undefined; permission_mode?: PermissionMode | undefined; phase?: TurnPhase | undefined; transcript_path?: string | undefined; cwd?: string | undefined; place?: string | undefined; permission_prompt?: { tool: string; summary: string; asked_at: number; agent_id?: string | undefined } | undefined }): void {
+  sessionEvent(e: { event: 'start' | 'end' | 'state' | 'prompt'; host?: Host | undefined; claude_pid: number; shared_session?: string | undefined; session_id: string; source?: string | undefined; permission_mode?: PermissionMode | undefined; phase?: TurnPhase | undefined; transcript_path?: string | undefined; cwd?: string | undefined; place?: string | undefined; permission_prompt?: { tool: string; summary: string; asked_at: number; agent_id?: string | undefined } | undefined }): void {
     const now = this.clock.now(); const key = keyOf(e);
     // a permission prompt waits (read-only row); any other event from the session means it was answered or left. A
     // background subagent's prompt can outlive the main turn: only the session's start or end clears it here.
@@ -439,7 +444,7 @@ export class Engine {
   }
 
   /** Plugin MCP server → bridge (§10 step 2). Returns the binding for this connection. */
-  async registerSession(r: { claude_pid: number; shared_session?: string | undefined; host?: 'claude' | 'codex' | undefined; tag_nonce: string; inbox?: { socket: string; token: string } | undefined; plugin_version: string; cwd?: string | undefined; place?: string | undefined },
+  async registerSession(r: { claude_pid: number; shared_session?: string | undefined; host?: Host | undefined; tag_nonce: string; inbox?: { socket: string; token: string } | undefined; plugin_version: string; cwd?: string | undefined; place?: string | undefined },
     conn: ConnHandle): Promise<{ participant_id: string; address: string; epoch: number; session_secret: string } | EngineError> {
     const open = (): boolean => !this.stopped && (conn.isOpen ? conn.isOpen() : true);
     const key = keyOf(r);
@@ -457,7 +462,9 @@ export class Engine {
     let p = this.findForRegistration(key, r.cwd);
     if (p && p.agent !== host) p = undefined; // a reused pid from another host never inherits a participant
     const seen = this.pidInfo.get(key);
-    const cwd = r.cwd ?? seen?.cwd ?? null;
+    // a shared Antigravity process serves conversations in many folders (the desktop app's runs in /): the
+    // conversation's own folder, from its SessionStart hook, names it
+    const cwd = (host === 'antigravity' && r.shared_session ? seen?.cwd ?? r.cwd : r.cwd ?? seen?.cwd) ?? null;
     const info = seen ?? (r.shared_session ? { session_id: r.shared_session, source: 'startup', transcript_path: null, cwd, at: this.clock.now() } : undefined);
     if (!p) {
       const taken = new Set(this.store.participants().filter((x) => x.agent === host && x.state !== 'gone').map((x) => x.name));
@@ -591,7 +598,7 @@ export class Engine {
    * Codex SessionStart hook (§11a): the standing instruction with this session's tag code. The MCP server owns the
    * code, so wait briefly for it to register if the hook got here first. Undefined if it never does.
    */
-  async standingInstructionFor(key: SessionKey, waitMs = LIMITS.codexContextWaitMs): Promise<string | undefined> {
+  async standingInstructionFor(key: SessionKey, waitMs: number = LIMITS.codexContextWaitMs, host: 'codex' | 'antigravity' = 'codex'): Promise<string | undefined> {
     const find = (): LinkEntry | undefined => [...this.links.values()].find((l) => l.key === key);
     if (!find() && waitMs > 0 && !this.stopped) {
       await new Promise<void>((resolve) => {
@@ -600,12 +607,63 @@ export class Engine {
       });
     }
     const l = find();
-    return l && NONCE_RE.test(l.nonce) ? renderStandingInstruction(l.nonce, 'codex') : undefined;
+    return l && NONCE_RE.test(l.nonce) ? renderStandingInstruction(l.nonce, host) : undefined;
+  }
+
+  /**
+   * Antigravity hook (§11b): hand over what waits for this session. At `stop`, if the session waits for a reply in one
+   * of its conversations, keep the hook waiting (up to LIMITS.antigravityReplyWaitMs) so the reply starts a new turn.
+   */
+  async takeDeliveries(key: SessionKey, sessionId: string, phase: 'invocation' | 'stop', o: { waitMs?: number; alive?: () => boolean } = {}): Promise<string[]> {
+    const waitMs = o.waitMs ?? LIMITS.antigravityReplyWaitMs;
+    const p = this.participantFor(key);
+    if (!p || p.agent !== 'antigravity' || (p.session_id && p.session_id !== sessionId) || !this.links.has(p.id)) return [];
+    const puller = this.antigravityAdapter.attach(p.id, o.alive);
+    try {
+      await this.pipeline.kick(p.id);
+      if (!puller.texts.length && phase === 'stop' && waitMs > 0 && this.awaitsReply(p.id)) {
+        const link = this.links.get(p.id);
+        await puller.waitForText(waitMs, () => this.stopped || this.links.get(p.id) !== link || !this.awaitsReply(p.id));
+        if (puller.texts.length) await this.pipeline.kick(p.id); // whatever else arrived with it, in order
+      }
+      return puller.texts;
+    } finally { this.antigravityAdapter.detach(p.id, puller); }
+  }
+
+  /** Does this participant wait for another agent's reply in an active conversation? */
+  private awaitsReply(participantId: string): boolean {
+    return this.store.conversationsOf(participantId).some((c) => {
+      if (c.state !== 'active') return false;
+      if (!isGroup(c)) return !!c.waiting_on && c.waiting_on !== participantId;
+      // a group has no waiting_on: it waits if this session wrote the latest message
+      const last = this.store.messages(c.id, { limit: 1, kinds: ['message'] }).at(-1);
+      return last?.from_id === participantId;
+    });
+  }
+
+  /**
+   * Antigravity PreToolUse hook for bridge_confirm (§11b): the prompt's text, from the approval as issued, and whether
+   * Antigravity will really ask. `unsafe` (from the IPC layer): why it would not (skip-permissions, always-proceed).
+   */
+  confirmCheck(key: SessionKey, sessionId: string, approvalId: string, unsafe: string | null): { decision: 'force_ask' | 'deny'; reason: string } {
+    const p = this.participantFor(key);
+    const a = this.approvals.get(approvalId);
+    if (!p || p.agent !== 'antigravity' || (p.session_id && p.session_id !== sessionId) || !a || a.participant_id !== p.id) {
+      return { decision: 'deny', reason: 'agentbridge: this session has no pending approval with that id. Call bridge_confirm only with the fields agentbridge gave you.' };
+    }
+    if (unsafe) {
+      this.event('warning', 'confirm_refused', { approval_id: approvalId, reason: 'host_refused', why: 'antigravity_unsafe' }, p.id);
+      return { decision: 'deny', reason: N.antigravityUnsafeReason(approvalId, unsafe) };
+    }
+    // forget approvals that were answered elsewhere, declined, cancelled or expired
+    for (const id of this.antigravityAsked.keys()) if (!this.approvals.get(id)) this.antigravityAsked.delete(id);
+    this.antigravityAsked.set(approvalId, { participant_id: p.id, at: this.clock.now() });
+    return { decision: 'force_ask', reason: N.antigravityPromptReason(a.facts) };
   }
 
   private refFor(p: ParticipantRow): ParticipantRef {
     const nonce = this.links.get(p.id)?.nonce;
-    return { participant_id: p.id, address: address(p), agent: p.agent, ...(nonce ? { tag_nonce: nonce } : {}), ...(p.agent === 'codex' && p.session_id ? { session_id: p.session_id } : {}) };
+    return { participant_id: p.id, address: address(p), agent: p.agent, ...(nonce ? { tag_nonce: nonce } : {}), ...((p.agent === 'codex' || p.agent === 'antigravity') && p.session_id ? { session_id: p.session_id } : {}) };
   }
 
   /** A Claude sender's own tag code never enters stored text, so a leaked code can't be echoed back as a genuine tag. */
@@ -890,7 +948,17 @@ export class Engine {
       return fail(chk.reason, chk.reason === 'approval_mismatch' ? { hint: 'The confirmed facts differ from the approval as issued. Ask the user to approve the facts exactly as issued, or cancel.' } : {});
     }
     if (!canConfirm(p.permission_mode)) return fail('approval_unavailable', { hint: N.dontAskHint(facts.approval_id) });
+    if (p.agent === 'antigravity') {
+      // Antigravity asks only because agentbridge's PreToolUse hook said force_ask (§11b): without that record the call
+      // may have run with no prompt (hook missing or disabled, a setting that skips prompts). Fail closed.
+      const asked = this.antigravityAsked.get(facts.approval_id);
+      if (!asked || asked.participant_id !== p.id || this.clock.now() - asked.at > LIMITS.approvalTimeoutMs) {
+        this.event('warning', 'confirm_refused', { approval_id: facts.approval_id, reason: 'host_refused', why: 'antigravity_not_asked' }, p.id);
+        return fail('host_refused', { hint: N.antigravityNotAskedHint(facts.approval_id) });
+      }
+    }
     const result = await this.resolveApproval(chk.approval, 'confirmed', 'prompt');
+    if (!this.approvals.get(facts.approval_id)) this.antigravityAsked.delete(facts.approval_id);
     // remember the result for retries only once the approval is gone (a refusal leaves it confirmable)
     if (!this.approvals.get(facts.approval_id)) this.confirmed.set(facts.approval_id, { at: this.clock.now(), caller: `${p.id}|${caller.epoch}`, facts, result });
     return result;
@@ -1101,6 +1169,7 @@ export class Engine {
         if (row.hold === 'unreachable') return { status: 'queued', reason: 'recipient_unreachable' };
         if (row.hold === 'closed') return { status: 'queued', hint: `${address(to)} is closed; it will be delivered when it reopens (agentbridge open ${address(to)})` };
         if (row.hold === 'unknown_mode') return { status: 'queued', hint: N.unknownModeHint(address(to)) };
+        if (row.hold === 'host') return { status: 'queued', hint: N.heldUntilTypedHint(address(to)) };
         if (row.hold === 'serialized') return { status: 'queued', hint: 'held until the peer replies to the previous delivery' };
         if (row.hold === 'cap') return { status: 'queued', hint: 'held: hourly delivery cap for this bot reached' };
         if (row.hold === 'loop_guard' && row.conversation_id) { const c = this.store.conversation(row.conversation_id); return { status: 'queued', hint: c ? this.loopGuardHintFor(c) : N.loopGuardHint('the initiator') }; }
@@ -2170,6 +2239,18 @@ export class Engine {
     }
     if (s.state === 'queued' || s.state === 'held_by_host') {
       if (s.hold === 'unknown_mode' && to) this.armUnknownModeTimer(to.id);
+      if (s.hold === 'host') {
+        // open Antigravity session that takes messages only when it asks (§11b): an invite keeps its approval, which
+        // expires as usual if nobody types there or answers in the menu bar (a hook taking it restarts the timer);
+        // the sender hears once that the user has to type there first
+        for (const m of msgs) if (m.status === 'accepted') this.store.updateMessage(m.id, { status: 'queued' });
+        if (approvalId && this.approvals.get(approvalId)?.expires_at === null) this.approvals.startTimer(approvalId);
+        if (approvalId || !to || msgs.length === 0 || !conv || conv.queued) return;
+        this.store.updateConversation(conv.id, { queued: 1 });
+        const sender = msgs[0]!.from_id;
+        if (!sync && isLocal(this.store.participant(sender)!)) this.notify(sender, conv, N.heldUntilTypedNotice(address(to)));
+        return;
+      }
       if (approvalId) {
         // invite could not be posted: withdraw the approval and re-issue when the session is live again
         this.inviteDeliveries.delete(d.id);
@@ -2412,5 +2493,5 @@ export class Engine {
   liveConnections(): number { return this.links.size; }
 
   /** The adapter registered for an agent type (doctor, Grok setup). */
-  adapterFor(agent: AgentType): Adapter | undefined { return isHost(agent) ? this.claudeAdapter : this.adapters[agent]; }
+  adapterFor(agent: AgentType): Adapter | undefined { return agent === 'antigravity' ? this.antigravityAdapter : isHost(agent) ? this.claudeAdapter : this.adapters[agent]; }
 }

@@ -7,12 +7,12 @@ import { basename, isAbsolute } from 'node:path';
 import { LIMITS, SESSION_ID_RE } from '@agentbridge/protocol';
 import type { ToolDef, ToolResult } from '@agentbridge/protocol';
 
-export type Host = 'claude' | 'codex';
+export type Host = 'claude' | 'codex' | 'antigravity';
 
-/** `--host=codex` (or AGENTBRIDGE_HOST=codex) selects Codex; anything else is Claude Code. */
+/** `--host=codex` / `--host=antigravity` (or AGENTBRIDGE_HOST) selects that host; anything else is Claude Code. */
 export function hostFrom(argv: readonly string[], env: Readonly<Record<string, string | undefined>> = process.env): Host {
   const a = argv.find((x) => x.startsWith('--host='))?.slice('--host='.length) ?? env.AGENTBRIDGE_HOST;
-  return a === 'codex' ? 'codex' : 'claude';
+  return a === 'codex' || a === 'antigravity' ? a : 'claude';
 }
 
 /**

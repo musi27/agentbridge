@@ -106,7 +106,7 @@ export interface StatusSnapshot {
 }
 export interface StatusHeartbeat { schema: number; kind: 'heartbeat'; generated_at: string }
 
-const HOSTS = new Set(['claude', 'codex']);
+const HOSTS = new Set(['claude', 'codex', 'antigravity']);
 const NO_PROMPT_MODES = new Set(['dontAsk']);
 const iso = (ms: number): string => new Date(ms).toISOString();
 const cmp = (a: string, b: string): number => (a < b ? -1 : a > b ? 1 : 0);

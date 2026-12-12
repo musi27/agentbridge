@@ -4,6 +4,8 @@ import { CallToolRequestSchema, ListToolsRequestSchema } from '@modelcontextprot
 import { CLAUDE_TOOLS, CODEX_SESSION_TOOL, renderStandingInstruction } from '@agentbridge/protocol';
 import type { ToolResult } from '@agentbridge/protocol';
 import { codexCaller, codexConfirmDisplay, codexConfirmGuard, codexConfirmTool } from './codex.ts';
+import { antigravityCaller } from './antigravity.ts';
+import type { ConversationLinks } from './sessions.ts';
 import type { Host } from './codex.ts';
 import { renderToolResult } from './render.ts';
 import { MCP_SERVER_NAME } from './version.ts';
@@ -16,7 +18,9 @@ export interface ToolCaller {
 
 const TOOL_NAMES: ReadonlySet<string> = new Set(CLAUDE_TOOLS.map((t) => t.name));
 
-export function createMcpServer(opts: { nonce: string; version: string; caller: ToolCaller; host?: Host }): Server {
+export function createMcpServer(opts: { nonce: string; version: string; caller: ToolCaller; host?: Host;
+  /** Antigravity: links for the conversations after the one `caller` serves (sessions.ts). */
+  others?: ConversationLinks }): Server {
   const server = new Server(
     { name: MCP_SERVER_NAME, version: opts.version },
     // No other capabilities: in particular never `claude/channel/permission` (§11.3).
@@ -34,13 +38,22 @@ export function createMcpServer(opts: { nonce: string; version: string; caller: 
     let args: unknown = req.params.arguments;
     let guard: ToolResult | null = null;
     let intro = '';
-    if (codex) {
-      const from = codexCaller(req.params._meta);
-      const use = from ? opts.caller.useSession?.(from.session, from.main) : undefined;
-      if (name === CODEX_SESSION_TOOL) return { content: [] };
-      if (use === 'other') guard = { status: 'failed', reason: 'host_refused', hint: 'This agentbridge server belongs to another Codex session. Ask the user to restart this one.' };
+    let caller: ToolCaller = opts.caller;
+    let nonce = opts.nonce;
+    if (codex || opts.host === 'antigravity') {
+      // which session calls: Codex's thread id, or Antigravity's conversation id (§11a, §11b). An Antigravity
+      // subagent's call is its root conversation's, which may also pick the conversation this server serves.
+      const from = codex ? codexCaller(req.params._meta) : antigravityCaller(req.params._meta);
+      let use = from ? opts.caller.useSession?.(from.session, codex ? from.main : true) : undefined;
+      if (codex && name === CODEX_SESSION_TOOL) return { content: [] };
+      if (use === 'other' && from && opts.others) {
+        // another conversation of the same `agy --hub` (desktop app, IDE): it gets a link of its own
+        const routed = opts.others.get(from.session);
+        if (routed) { caller = routed.link; nonce = routed.nonce; use = routed.fresh ? 'bound' : 'same'; }
+      }
+      if (use === 'other') guard = { status: 'failed', reason: 'host_refused', hint: `This agentbridge server belongs to another ${codex ? 'Codex session' : 'Antigravity conversation'}. Ask the user to start a new session.` };
       // the SessionStart hook didn't name the session, so it couldn't give the model the standing instruction either
-      if (use === 'bound') intro = `${renderStandingInstruction(opts.nonce, 'codex')}\n\n`;
+      if (use === 'bound') intro = `${renderStandingInstruction(nonce, codex ? 'codex' : 'antigravity')}\n\n`;
     }
     if (codex && !guard && name === 'bridge_confirm') {
       guard = codexConfirmGuard(req.params._meta, (args as Record<string, unknown> | undefined)?.['approval_id']);
@@ -50,9 +63,9 @@ export function createMcpServer(opts: { nonce: string; version: string; caller: 
       }
     }
     const result: ToolResult = guard ?? (TOOL_NAMES.has(name)
-      ? await opts.caller.callTool(name, args ?? {})
+      ? await caller.callTool(name, args ?? {})
       : { status: 'failed', reason: 'invalid_message', hint: `Unknown tool ${name}.` });
-    const { text, isError } = renderToolResult(result, opts.nonce, opts.host);
+    const { text, isError } = renderToolResult(result, nonce, opts.host);
     return { content: [{ type: 'text', text: intro + text }], isError };
   });
   return server;

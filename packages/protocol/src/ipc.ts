@@ -66,6 +66,17 @@ const zSessionEvent = z.object({
   permission_prompt: z.object({ tool: z.string().max(200), summary: z.string().max(800), asked_at: z.number().int().nonnegative(), agent_id: z.string().regex(/^[A-Za-z0-9_-]{1,64}$/).optional() }).optional(),
 });
 
+/** Antigravity hook → bridge (§11b): the session's process and conversation. Same peer check as session_event. */
+const zHookSession = { claude_pid: z.number().int().positive(), session_id: z.string().regex(SESSION_ID_RE) };
+/** PreInvocation (`invocation`) or Stop (`stop`): hand over what waits for this session. At `stop` the bridge may wait
+ *  for a reply the session expects (LIMITS.antigravityReplyWaitMs); `texts` are rendered posts, in order. */
+const zTakeDeliveries = z.object({ ...zHookSession, phase: z.enum(['invocation', 'stop']) });
+const zTakeDeliveriesResult = z.object({ texts: z.array(z.string()) });
+/** PreToolUse for bridge_confirm: what the prompt shows (`reason`, from the approval as issued) and whether to ask at
+ *  all. `deny` when the session would not ask the user (skip-permissions, always-proceed) or the approval isn't its. */
+const zConfirmCheck = z.object({ ...zHookSession, approval_id: zUlid });
+const zConfirmCheckResult = z.object({ decision: z.enum(['force_ask', 'deny']), reason: z.string() });
+
 /** Plugin MCP server → bridge. */
 const zRegister = z.object({
   claude_pid: z.number().int().positive(), // the host process (claude or codex), kept under its original name
@@ -118,6 +129,8 @@ export const IPC_METHODS = {
   session_event: { params: zSessionEvent, result: z.object({ ok: z.literal(true), context: z.string().optional() }), auth: 'hook' },
   register_session: { params: zRegister, result: zRegisterResult, auth: 'none' },
   reconnect_session: { params: zReconnect, result: zRegisterResult, auth: 'none' },
+  take_deliveries: { params: zTakeDeliveries, result: zTakeDeliveriesResult, auth: 'hook' },
+  confirm_check: { params: zConfirmCheck, result: zConfirmCheckResult, auth: 'hook' },
   post_result: { params: zPostResult, result: z.object({ ok: z.literal(true) }), auth: 'participant' },
 } as const;
 

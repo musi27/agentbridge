@@ -48,7 +48,7 @@ export interface MessageRow {
   status: MessageStatus; reason: Reason | null; replied_by: string | null; created_at: number;
 }
 /** Why a pending delivery is waiting (null = ready to try). */
-export type Hold = 'policy' | 'closed' | 'unknown_mode' | 'unreachable' | 'serialized' | 'cap' | 'retry' | 'invite_wait' | 'loop_guard' | null;
+export type Hold = 'policy' | 'closed' | 'unknown_mode' | 'unreachable' | 'serialized' | 'cap' | 'retry' | 'invite_wait' | 'loop_guard' | 'host' | null;
 export interface DeliveryRow {
   id: string; participant_id: string; conversation_id: string | null; item: string; message_ids: string; state: DeliveryState;
   hold: Hold; reason: Reason | null; hint: string | null; attempts: number; run_uuid: string | null;
@@ -83,7 +83,7 @@ export class Store {
     return this.db.all<ParticipantRow>('SELECT * FROM participants WHERE agent = ? AND name = ? ORDER BY created_at', agent, name);
   }
   participantByPid(pid: number): ParticipantRow | undefined {
-    return this.db.get<ParticipantRow>("SELECT * FROM participants WHERE claude_pid = ? AND agent IN ('claude', 'codex') ORDER BY updated_at DESC LIMIT 1", pid);
+    return this.db.get<ParticipantRow>("SELECT * FROM participants WHERE claude_pid = ? AND agent IN ('claude', 'codex', 'antigravity') ORDER BY updated_at DESC LIMIT 1", pid);
   }
   updateParticipant(id: string, patch: Partial<Omit<ParticipantRow, 'id'>>): void {
     const { sql, vals } = setClause(patch); if (!sql) return;

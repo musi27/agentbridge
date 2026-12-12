@@ -259,3 +259,29 @@ export function groupResumedNotice(k: number, released: number): OutboundNotice 
 export const loopGuardHint = (initiator: string | null): string => initiator === null
   ? 'held: the group paused after too many messages in a row; only the user can continue it, on their computer. Any member can leave with bridge_end_conversation; the initiator ending it ends it for everyone'
   : `held: the group paused after too many messages in a row without ${initiator}; your message is delivered when ${initiator} writes again`;
+
+/** Antigravity (§11b): a message waits for an open session that takes messages only while it works or right after a turn. */
+export const heldUntilTypedHint = (recipient: string): string =>
+  `${recipient} is an Antigravity session that is not working right now. Your message waits and reaches it when the user next types there (or when it finishes a turn).`;
+export function heldUntilTypedNotice(recipient: string): OutboundNotice {
+  return make('held_until_typed', 'info', [trusted(heldUntilTypedHint(recipient))]);
+}
+
+/**
+ * The text of Antigravity's bridge_confirm prompt (§11b). Antigravity shows the PreToolUse hook's reason, never the
+ * tool's arguments, so this is everything the user sees: built from the approval as issued, not from the call.
+ */
+export function antigravityPromptReason(f: ApprovalFacts): string {
+  const topic = `"${truncateChars(sanitizeLabel(f.topic), 200)}"`;
+  if (f.kind === 'extend') return `agentbridge: allow more turns in the conversation with ${f.peer}: new limit ${f.turn_limit}. Topic: ${topic}.`;
+  if (f.kind === 'accept') return `agentbridge: ${f.peer} invites this session to a conversation (up to ${f.turn_limit} turns). Topic, written by ${f.peer}: ${topic}. Yes accepts it.`;
+  return `agentbridge: start a conversation with ${f.peer} (up to ${f.turn_limit} turns). Topic: ${topic}. Yes starts it.`;
+}
+
+/** The PreToolUse hook's deny reason when Antigravity would not ask the user (skip-permissions, always-proceed). */
+export const antigravityUnsafeReason = (approvalId: string, why: string): string =>
+  `agentbridge: this Antigravity session runs without permission prompts (${why}), so it cannot approve conversations itself. The request is still pending: tell the user to approve it in AgentBridge, in the menu bar, or in a terminal with: agentbridge approve ${approvalId}`;
+
+/** bridge_confirm from an Antigravity session whose prompt agentbridge's hook did not ask for. */
+export const antigravityNotAskedHint = (approvalId: string): string =>
+  `Antigravity did not ask the user about this approval (agentbridge's hook did not run for it), so it does not count. The request is still pending: ask the user to approve it in AgentBridge, in the menu bar, or in a terminal with \`agentbridge approve ${approvalId}\`; or check that agentbridge's hooks are on (\`agentbridge doctor\`) and call bridge_confirm again.`;

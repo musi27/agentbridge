@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { CLAUDE_TOOLS, GROK_TOOLS, GROK_ALLOW_RULE_TOOLS, toolParams, zApprovalFacts, sameFacts, zIpcFrame, IPC_METHODS, CLI_METHODS, userIdFromPubkey, relayAuthMessage, zRelayFrame, renderStandingInstruction, GROK_ROUTINE_INSTRUCTION, GROK_BOOTSTRAP_TEMPLATE, STANDING_INSTRUCTION_TEMPLATE, renderBootstrap, LIMITS } from '../src/index.ts';
+import { CLAUDE_TOOLS, GROK_TOOLS, GROK_ALLOW_RULE_TOOLS, toolParams, zApprovalFacts, sameFacts, zIpcFrame, IPC_METHODS, CLI_METHODS, userIdFromPubkey, relayAuthMessage, zRelayFrame, renderStandingInstruction, GROK_ROUTINE_INSTRUCTION, GROK_BOOTSTRAP_TEMPLATE, STANDING_INSTRUCTION_TEMPLATE, CODEX_WRAPPER_BULLET, ANTIGRAVITY_WRAPPER_BULLET, renderBootstrap, LIMITS } from '../src/index.ts';
 
 test('every Claude tool has an IPC method and vice versa; only bridge_confirm is gated', () => {
   assert.deepEqual(CLAUDE_TOOLS.map((t) => `tool.${t.name}`).sort(), Object.keys(toolParams).sort());
@@ -38,7 +38,7 @@ test('relay: user id derivation is deterministic base32; auth message is fixed',
 
 test('normative texts match SPEC.md and stay within limits', () => {
   const spec = readFileSync(new URL('../../../SPEC.md', import.meta.url), 'utf8');
-  for (const t of [GROK_BOOTSTRAP_TEMPLATE, GROK_ROUTINE_INSTRUCTION, STANDING_INSTRUCTION_TEMPLATE]) assert.ok(spec.includes(t), 'text drifted from SPEC.md: ' + t.slice(0, 60));
+  for (const t of [GROK_BOOTSTRAP_TEMPLATE, GROK_ROUTINE_INSTRUCTION, STANDING_INSTRUCTION_TEMPLATE, CODEX_WRAPPER_BULLET, ANTIGRAVITY_WRAPPER_BULLET]) assert.ok(spec.includes(t), 'text drifted from SPEC.md: ' + t.slice(0, 60));
   const si = renderStandingInstruction('7f3a9c21'); assert.ok(si.length < LIMITS.standingInstructionChars); assert.ok(!si.includes('<NONCE>'));
   assert.ok(GROK_ROUTINE_INSTRUCTION.length < 3000);
   // search is allowed but fenced in: read-only, own queries, results untrusted, nothing else (SPEC §12.2)

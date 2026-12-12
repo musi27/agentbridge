@@ -235,8 +235,9 @@ export async function handleCli(ctx: CliContext, method: CliMethod, raw: unknown
       const r = resolveAddress(store.participants().map((x) => ({ id: x.id, agent: x.agent, name: x.name, state: x.state, cwd: x.cwd })), String(p['address']), { local: true });
       if (!r.ok) return bad(r.reason, r.reason === 'recipient_ambiguous' ? `ambiguous: ${r.candidates!.map((c) => `${c.address} (${c.short_id}${c.folder ? `, ${c.folder}` : ''})`).join('; ')}` : 'no such participant');
       const x = store.participant(r.id)!;
-      if (!canReopen(x)) return bad('invalid_message', 'only Claude Code and Codex sessions with a known session id can be reopened');
-      return ok({ command: x.agent === 'codex' ? `codex resume ${x.session_id}` : `claude --resume ${x.session_id}`, cwd: x.cwd });
+      if (!canReopen(x)) return bad('invalid_message', 'only Claude Code, Codex and Antigravity sessions with a known session id can be reopened');
+      const command = x.agent === 'codex' ? `codex resume ${x.session_id}` : x.agent === 'antigravity' ? `agy --conversation ${x.session_id}` : `claude --resume ${x.session_id}`;
+      return ok({ command, cwd: x.cwd });
     }
     case 'cli.config_get': {
       const ps = engine.policyStore.current();

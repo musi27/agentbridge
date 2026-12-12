@@ -1,8 +1,8 @@
 {
-  "sourcesSha256": "5e784a80132865e5cf7081a5f2ce9ad308027e9dab4513d2e444644ac01257b6",
+  "sourcesSha256": "758dd29792a5a4e81f7de5c4ee51083af03141fa9cb4250ca6e14ac2df8939ac",
   "files": {
     "native/main.swift": "6a5d0ad3844f40cb3d51484e17277d2a9bb5ae12e9aa8ddbf78e0e3b197aa39c",
-    "native/PanelModel.swift": "43456b2714bab212ec2ca38e2191838a503f003adfa9b50e866a8e895d4e6220",
+    "native/PanelModel.swift": "7617588582eeee3aeb0fd677ede0d713b5bd2c0aaabee068d86fc89a232e570c",
     "native/GraphModel.swift": "29bda339e426c7beb6c05010083859aab2156a1d84ff39f3e63c698464a45bfa",
     "native/PanelApp.swift": "dd34697a10aa579c061c9911375e5ad929149eb6aed0cb155cb598d1cb9dd50b",
     "native/GraphWindow.swift": "8e82e8ab18af01adcc4d344e9c971a9ea762fef80dec9c8f7aba9c2fb87d0a0a",
@@ -13,9 +13,9 @@
   "identifier": "live.musi.agentbridge",
   "teamId": "67B9AY2VHJ",
   "cdhashes": {
-    "arm64": "7ee77e84e8ed76f789079f90dfa505ca293ad285",
-    "x86_64": "9a400ca0123082ef9cfaeb22fd087a6c7a70eeef"
+    "arm64": "5277a5fc71516d92662b55ec290bcbd70fdd5053",
+    "x86_64": "bf5b117ba5bd9c1bfe0fd94f0067b25d57a1e67b"
   },
   "swiftc": "Apple Swift version 6.4.2 (swiftlang-6.4.2.1.9 clang-2100.4.1.1)",
-  "signedAt": "2026-12-09T15:59:19.506Z"
+  "signedAt": "2026-12-12T22:02:51.722Z"
 }

@@ -336,6 +336,7 @@ let holdReasons: [String: String] = [
   "unknown_mode": "waiting for its first prompt", "closed": "the session is closed", "unreachable": "the session can't receive yet",
   "policy": "held by your policy", "serialized": "queued behind another delivery", "cap": "over the delivery cap",
   "retry": "retrying delivery", "invite_wait": "waiting for the invitation to be accepted", "loop_guard": "its group is paused",
+  "host": "waiting until you type in that Antigravity session",
 ]
 
 /// One conversation: topic first, then the agent pair in grey; a ✓ (a human approved) or "rule" (an allow rule did),

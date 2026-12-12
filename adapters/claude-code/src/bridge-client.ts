@@ -21,6 +21,10 @@ export interface BridgeClientOptions {
   inbox: InboxTarget | null;
   /** Codex host (§11a): posts go through this instead of an inbox, into the thread the bridge names. */
   codex?: { post(text: string, threadId?: string): Promise<void> };
+  /** The host that registers without an inbox: Codex (default when `codex` is set) or Antigravity (§11b). */
+  host?: 'codex' | 'antigravity';
+  /** The session this client serves, when known up front (an Antigravity conversation after the first, sessions.ts). */
+  session?: string;
   pluginVersion: string;
   cwd?: string;
   /** Where the session runs (place.ts). */
@@ -43,7 +47,7 @@ export interface BridgeClientOptions {
 const OFFLINE_HINT = 'The agentbridge bridge is not running or not reachable. Ask the user to run `agentbridge start` (or `agentbridge doctor`).';
 const NO_INBOX_HINT = 'Claude Code did not give this session a cross-session inbox (CLAUDE_CODE_MESSAGING_SOCKET is not set), so agentbridge cannot deliver messages here. Ask the user to update Claude Code and run `agentbridge doctor`.';
 
-const NO_SESSION_HINT = 'agentbridge could not tell which Codex session this call comes from, so it did nothing. Subagents cannot use agentbridge: call it from the main session.';
+const noSessionHint = (host: 'codex' | 'antigravity'): string => `agentbridge could not tell which ${host === 'codex' ? 'Codex' : 'Antigravity'} session this call comes from, so it did nothing. Subagents cannot use agentbridge: call it from the main session.`;
 
 const failed = (reason: Reason, hint: string): ToolResult => ({ status: 'failed', reason, hint });
 const isReason = (s: string): s is Reason => (REASONS as readonly string[]).includes(s);
@@ -70,6 +74,7 @@ export class BridgeClient {
     this.#delay = o.backoff?.initialMs ?? 250;
     this.#poster = o.codex ?? (o.inbox ? new InboxPoster(o.inbox, { ...(o.postSpacingMs !== undefined ? { spacingMs: o.postSpacingMs } : {}), ...(o.post ? { post: o.post } : {}) }) : null);
     this.#state = this.#poster ? 'offline' : 'no_inbox';
+    this.#session = o.session ?? null;
   }
 
   get state(): LinkState { return this.#state; }
@@ -183,7 +188,7 @@ export class BridgeClient {
     if (!reg) {
       reg = await conn.request('register_session', {
         claude_pid: this.#o.claudePid, tag_nonce: this.#o.tagNonce,
-        ...(this.#o.codex ? { host: 'codex', ...(this.#session ? { session_id: this.#session } : {}) } : { inbox: { socket: inbox!.socket, token: inbox!.token } }),
+        ...(this.#o.codex ? { host: this.#o.host ?? 'codex', ...(this.#session ? { session_id: this.#session } : {}) } : { inbox: { socket: inbox!.socket, token: inbox!.token } }),
         plugin_version: this.#o.pluginVersion, ...(this.#o.cwd ? { cwd: this.#o.cwd } : {}), ...(this.#o.place ? { place: this.#o.place } : {}),
       }, 5000);
     }
@@ -253,7 +258,7 @@ export class BridgeClient {
   async callTool(name: string, args: unknown): Promise<ToolResult> {
     if (this.#state === 'no_inbox') return failed('host_refused', NO_INBOX_HINT);
     if (this.#state !== 'registered') await this.#waitRegistered(this.#o.connectWaitMs ?? 1500);
-    if (this.#state === 'no_session') return failed('host_refused', NO_SESSION_HINT);
+    if (this.#state === 'no_session') return failed('host_refused', noSessionHint(this.#o.host ?? 'codex'));
     if (this.#state === 'unsupported') return failed('version_unsupported', 'The agentbridge bridge and this Claude Code plugin have incompatible versions. Ask the user to update agentbridge.');
     const conn = this.#conn;
     if (this.#state !== 'registered' || !conn) return failed('bridge_offline', OFFLINE_HINT);

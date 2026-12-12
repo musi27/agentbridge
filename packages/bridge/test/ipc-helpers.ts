@@ -33,7 +33,9 @@ export class ScriptedPeer implements PeerResolver {
   }
   /** Pids of shared Codex servers (§11a); every other process looks like an ordinary one. */
   readonly sharedCodex = new Set<number>();
-  async args(pid: number): Promise<string | null> { return this.sharedCodex.has(pid) ? '/opt/codex app-server --listen unix://' : '/opt/codex'; }
+  /** Command lines by pid (Antigravity, §11b); others: a plain or shared Codex. */
+  readonly argv = new Map<number, string | null>();
+  async args(pid: number): Promise<string | null> { return this.argv.has(pid) ? this.argv.get(pid)! : this.sharedCodex.has(pid) ? '/opt/codex app-server --listen unix://' : '/opt/codex'; }
   /** Declare `pid` as a child of `parent` (uid = ours unless given). */
   child(pid: number, parent: number, uid = process.getuid!()): void { this.procs.set(pid, { pid, ppid: parent, uid }); }
 }
@@ -50,7 +52,7 @@ export async function ipcHarness(o: { root?: string; secrets?: MemorySecretStore
   const peer = new ScriptedPeer(); const presence = new ScriptedPresence(); const notifier = new RecordingNotifier();
   const secrets = o.secrets ?? new MemorySecretStore(); const inbound = o.inbound ?? new Map<string, Inbound>();
   const fake = new FakeAdapter();
-  const svc = await startBridge({ root, secrets, presence, notifier, peer, adapters: { fake }, registerWaitMs: 50, inboundReader: (cwd) => (cwd ? inbound.get(cwd) ?? 'accept' : 'accept'), onStopRequested: () => {} });
+  const svc = await startBridge({ root, secrets, presence, notifier, peer, adapters: { fake }, antigravityHome: root, registerWaitMs: 50, inboundReader: (cwd) => (cwd ? inbound.get(cwd) ?? 'accept' : 'accept'), onStopRequested: () => {} });
   const h: IpcHarness = {
     root, svc, peer, presence, notifier, secrets, inbound, fake,
     async stop() { await svc.stop(); },
@@ -66,7 +68,7 @@ export class FakePlugin {
   readonly posts: string[] = [];
   /** thread_id of each deliver event (Codex, §11a); undefined for Claude Code. */
   readonly threads: Array<string | undefined> = [];
-  host: 'claude' | 'codex' = 'claude';
+  host: 'claude' | 'codex' | 'antigravity' = 'claude';
   readonly events: Array<{ method: string; params: unknown }> = [];
   client!: IpcClient;
   nonce = newNonce();
@@ -75,7 +77,7 @@ export class FakePlugin {
   readonly socketPath: string; readonly claudePid: number;
   private constructor(socketPath: string, claudePid: number) { this.socketPath = socketPath; this.claudePid = claudePid; }
 
-  static async connect(h: IpcHarness, claudePid: number, o: { cwd?: string; register?: boolean; host?: 'claude' | 'codex' } = {}): Promise<FakePlugin> {
+  static async connect(h: IpcHarness, claudePid: number, o: { cwd?: string; register?: boolean; host?: 'claude' | 'codex' | 'antigravity' } = {}): Promise<FakePlugin> {
     const p = new FakePlugin(h.svc.paths.socket, claudePid);
     if (o.host) p.host = o.host;
     p.client = await IpcClient.open(h.svc.paths.socket, 'plugin');
@@ -93,7 +95,7 @@ export class FakePlugin {
   }
 
   async register(cwd?: string, sessionId?: string): Promise<void> {
-    this.reg = await this.client.request('register_session', { claude_pid: this.claudePid, tag_nonce: this.nonce, ...(this.host === 'codex' ? { host: 'codex' } : { inbox: { socket: '/tmp/x.sock', token: 't' } }), plugin_version: '0.1.0', ...(cwd ? { cwd } : {}), ...(sessionId ? { session_id: sessionId } : {}) });
+    this.reg = await this.client.request('register_session', { claude_pid: this.claudePid, tag_nonce: this.nonce, ...(this.host !== 'claude' ? { host: this.host } : { inbox: { socket: '/tmp/x.sock', token: 't' } }), plugin_version: '0.1.0', ...(cwd ? { cwd } : {}), ...(sessionId ? { session_id: sessionId } : {}) });
   }
 
   tool(name: string, params: unknown): Promise<ToolResult> { return this.client.request<ToolResult>(`tool.${name}`, params); }

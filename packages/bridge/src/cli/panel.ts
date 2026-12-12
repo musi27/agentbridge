@@ -94,10 +94,11 @@ const HOLD_TEXT: Record<string, string> = {
   retry: 'retrying delivery',
   invite_wait: 'held until the invite is accepted',
   loop_guard: 'held: its group paused after too many messages in a row',
+  host: 'held until you type in that Antigravity session',
 };
 
 const ms = (iso: string | undefined | null): number | null => { if (!iso) return null; const t = Date.parse(iso); return Number.isNaN(t) ? null : t; };
-const HOSTS = new Set(['claude', 'codex']);
+const HOSTS = new Set(['claude', 'codex', 'antigravity']);
 
 /** State → view rows. Pure: `nowMs` (default: the bridge's `now`) is the only clock. */
 export function buildPanel(s: WatchStatus, o: { cliVersion: string; nowMs?: number }): PanelView {

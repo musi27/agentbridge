@@ -7,7 +7,9 @@ import {
   type IpcError, type ParticipantLink, type CliMethod,
 } from '@agentbridge/protocol';
 import { BRIDGE_VERSION, isEngineError, type Engine } from '../core/engine.ts';
+import { homedir } from 'node:os';
 import { isDescendant, isSharedCodex, type PeerResolver } from './peer.ts';
+import { antigravityUnsafe, isSharedAntigravity } from './antigravity.ts';
 import { handleCli, type CliContext } from './cli-methods.ts';
 
 export interface IpcServerOptions {
@@ -20,6 +22,8 @@ export interface IpcServerOptions {
   /** Max time to wait for an inbox post_result before treating the post as failed (default 30 s). */
   postTimeoutMs?: number;
   cli?: Omit<CliContext, 'engine'>;
+  /** Home folder whose ~/.gemini settings Antigravity sessions read (§11b); default the user's. Tests use a temp dir. */
+  antigravityHome?: string;
 }
 
 type Client = 'plugin' | 'hook' | 'cli';
@@ -166,6 +170,19 @@ export class IpcServer {
     return r !== false;
   }
 
+  /** Does this host process run several sessions (shared Codex server, `agy --hub`)? null = unknown. */
+  private async shared(host: string | undefined, pid: number): Promise<boolean | null> {
+    if (host === 'codex') return isSharedCodex(this.opts.peer, pid);
+    if (host !== 'antigravity') return false;
+    const args = await this.opts.peer.args(pid);
+    return args === null ? null : isSharedAntigravity(args);
+  }
+
+  /** Why this Antigravity process would not ask the user before bridge_confirm (§11b), or null. */
+  private async antigravityUnsafe(pid: number): Promise<string | null> {
+    return antigravityUnsafe(await this.opts.peer.args(pid), this.opts.antigravityHome ?? homedir());
+  }
+
   async handle(c: Conn, method: string, params: unknown): Promise<{ result?: unknown; error?: IpcError }> {
     const engine = this.opts.engine;
     if (method === 'ping') return { result: { t: Date.now() } };
@@ -186,15 +203,32 @@ export class IpcServer {
       const p = IPC_METHODS.session_event.params.safeParse(raw);
       if (!p.success) return e('invalid_message', 'invalid session_event');
       if (!(await this.childOf(c, p.data.claude_pid))) return e('unauthenticated', 'caller is not a child of claude_pid');
-      const shared = p.data.host === 'codex' ? await isSharedCodex(this.opts.peer, p.data.claude_pid) : false;
-      if (shared === null) return e('internal', 'could not check the Codex process');
-      engine.sessionEvent({ ...p.data, ...(shared ? { shared_session: p.data.session_id } : {}) });
-      // Codex has no way to show an MCP server's instructions: the SessionStart hook injects them (§11a)
-      if (p.data.host === 'codex' && p.data.event === 'start') {
-        const context = await engine.standingInstructionFor(shared ? p.data.session_id : p.data.claude_pid);
+      const shared = await this.shared(p.data.host, p.data.claude_pid);
+      if (shared === null) return e('internal', `could not check the ${p.data.host === 'codex' ? 'Codex' : 'Antigravity'} process`);
+      // Antigravity's hooks carry no permission mode: a session that skips prompts counts as bypass, any other as
+      // auto, its default (§11b, §8.4). Refreshed on every hook event, as /config can change it mid-session.
+      const mode = p.data.host === 'antigravity' ? { permission_mode: (await this.antigravityUnsafe(p.data.claude_pid)) ? 'bypassPermissions' as const : 'auto' as const } : {};
+      engine.sessionEvent({ ...p.data, ...mode, ...(shared ? { shared_session: p.data.session_id } : {}) });
+      // Codex and Antigravity don't show an MCP server's instructions to the model: SessionStart injects them (§11a, §11b)
+      if ((p.data.host === 'codex' || p.data.host === 'antigravity') && p.data.event === 'start') {
+        // an `agy --hub` conversation gets its link on its first tool call, never before SessionStart: don't wait for it
+        const wait = shared && p.data.host === 'antigravity' ? 0 : undefined;
+        const context = await engine.standingInstructionFor(shared ? p.data.session_id : p.data.claude_pid, wait, p.data.host);
         return { result: { ok: true, ...(context ? { context } : {}) } };
       }
       return { result: { ok: true } };
+    }
+    if (method === 'take_deliveries' || method === 'confirm_check') {
+      // Antigravity hooks (§11b): same peer check as session_event; a shared `agy --hub` is matched by conversation id
+      const p = method === 'take_deliveries' ? IPC_METHODS.take_deliveries.params.safeParse(params) : IPC_METHODS.confirm_check.params.safeParse(params);
+      if (!p.success) return e('invalid_message', `invalid ${method}`);
+      if (!(await this.childOf(c, p.data.claude_pid))) return e('unauthenticated', 'caller is not a child of claude_pid');
+      const shared = await this.shared('antigravity', p.data.claude_pid);
+      if (shared === null) return e('internal', 'could not check the Antigravity process');
+      const key = shared ? p.data.session_id : p.data.claude_pid;
+      if ('phase' in p.data) return { result: { texts: await engine.takeDeliveries(key, p.data.session_id, p.data.phase, { alive: () => !c.closed }) } };
+      const d = p.data as { approval_id: string; session_id: string };
+      return { result: engine.confirmCheck(key, d.session_id, d.approval_id, await this.antigravityUnsafe(p.data.claude_pid)) };
     }
     if (method === 'register_session' || method === 'reconnect_session') {
       if (c.client !== 'plugin') return e('unauthenticated', 'only the plugin MCP server registers sessions');
@@ -207,10 +241,10 @@ export class IpcServer {
       const conn = { connId: c.id, link: c.link, close: () => c.close(), isOpen: () => !c.closed,
         replace: (reason: string) => { c.send({ type: 'evt', method: 'replaced', params: { reason } }); c.close(); } };
       const reg = p.data as Parameters<Engine['registerSession']>[0] & { session_id?: string | undefined };
-      const shared = method === 'register_session' && reg.host === 'codex' ? await isSharedCodex(this.opts.peer, claudePid) : false;
-      if (shared === null) return e('internal', 'could not check the Codex process');
+      const shared = method === 'register_session' ? await this.shared(reg.host, claudePid) : false;
+      if (shared === null) return e('internal', 'could not check the host process');
       // every session of a shared server has this parent: without its id, a server could get another session's agent
-      if (shared && !reg.session_id) return e('session_unknown', 'this Codex server runs several sessions; register with the session id');
+      if (shared && !reg.session_id) return e('session_unknown', `this ${reg.host === 'antigravity' ? 'Antigravity' : 'Codex'} process runs several sessions; register with the session id`);
       const res = method === 'register_session'
         ? await engine.registerSession({ ...reg, ...(shared ? { shared_session: reg.session_id } : {}) }, conn)
         : engine.reconnectSession(p.data as Parameters<Engine['reconnectSession']>[0], conn);

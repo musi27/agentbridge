@@ -68,7 +68,7 @@ Each row has a `type`. `actions` lists verbs the menu bar may run: `approve`, `d
 | `approval` | `approval_id`, `kind` (`start`, `accept`, `extend`), `from`, `to`, `topic`, `turn_limit`, `expires_at`, `conversation_id`, `answer_in`, `answer_with` (`prompt` or `cli`), `actions`, `open` | `actions` is empty until an invitation reaches its session, and only `decline` when that session is closed. `cli` means the session can't show prompts: use `agentbridge approve <id>` |
 | `group_paused` | `conversation_id`, `initiator`, `members`, `paused_after`, `held`, `paused_at`, `actions` | A Grok-started group the loop guard paused; only you can continue it |
 | `permission_prompt` | `agent`, `tool`, `summary`, `waiting_since`, `open` | A session waits at its own prompt for a tool agentbridge doesn't own. No `actions`: answer in the session. `tool` and `summary` (≤ 160 chars, secrets masked) are untrusted |
-| `held_messages` | `agent`, `hold`, `count`, `text`, `open` | `hold`: `unknown_mode`, `closed`, `unreachable`, `policy`, `serialized`, `cap`, `retry`, `invite_wait`, `loop_guard` |
+| `held_messages` | `agent`, `hold`, `count`, `text`, `open` | `hold`: `unknown_mode`, `closed`, `unreachable`, `policy`, `serialized`, `cap`, `retry`, `invite_wait`, `loop_guard`, `host` (an open Antigravity session that takes messages when the user next types) |
 
 ### agents
 
