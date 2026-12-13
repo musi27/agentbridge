@@ -17,11 +17,12 @@
 // A subagent's prompt (Claude Code sends its agent_id) is its own row, checked against the subagent's transcript: the
 // main turn may have ended (Stop) while a background subagent still waits, so Stop, a new prompt from the user and the
 // idle turn don't clear it. Its own transcript, the session's start or end, the process and the fallback do.
-import { LIMITS, sanitizePromptText } from '@agentbridge/protocol';
+import { LIMITS, sanitizePromptText, shellSummary, SHELL_PROMPT_TOOLS } from '@agentbridge/protocol';
 import { statSync } from 'node:fs';
 import { callState, type Calls } from './turn-state.ts';
 
-/** The tool's name and the summary: the hook caps them already; cleaned again here, because the hook is not trusted. */
+/** The tool's name and the summary: the hook caps them already; cleaned again here, because the hook is not trusted.
+ *  For a shell tool the summary is cut to program names again (`shellSummary`). */
 export const PROMPT_TOOL_CHARS = 60;
 export const PROMPT_SUMMARY_CHARS = 160;
 /** A hook's `asked_at` within this window of the bridge's own clock is used as the prompt's time; otherwise now. */
@@ -44,8 +45,11 @@ export class PermissionPrompts {
   set(pid: number, session: string, p: { tool: string; summary: string; asked_at: number }, now: number, transcript: string | null, codex: boolean, agent = ''): void {
     if (agent && !AGENT_ID.test(agent)) return;
     const since = Math.abs(now - p.asked_at) <= ASKED_AT_SLACK_MS ? Math.min(now, p.asked_at) : now;
+    const tool = sanitizePromptText(p.tool, PROMPT_TOOL_CHARS) || '?';
+    // a shell tool's row shows program names only, also when an older hook sent the whole command (§7.3)
+    const summary = SHELL_PROMPT_TOOLS.has(tool) ? shellSummary(p.summary, PROMPT_SUMMARY_CHARS) : sanitizePromptText(p.summary, PROMPT_SUMMARY_CHARS);
     this.entries.set(this.key(pid, session, agent), {
-      tool: sanitizePromptText(p.tool, PROMPT_TOOL_CHARS) || '?', summary: sanitizePromptText(p.summary, PROMPT_SUMMARY_CHARS),
+      tool, summary,
       since, transcript: agent ? subagentTranscript(transcript, agent) : transcript, codex, agent, size: -1, calls: null,
     });
   }

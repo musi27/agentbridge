@@ -19879,8 +19879,8 @@ var APPROVAL_PEER_RE = new RegExp(APPROVAL_PEER_SRC);
 var ANSI_RE = /\u001b\[[0-?]*[ -/]*[@-~]|\u001b\][^\u0007\u001b]*(?:\u0007|\u001b\\)|\u001b[@-Z\\-_]/g;
 var PROMPT_DROP_RE = /[\p{Cc}\p{Cf}\p{Co}\p{Cs}]/gu;
 var SECRET_RES = [
-  // well-known token shapes, wherever they appear (OpenAI/Anthropic, GitHub, Slack, AWS key id, GitLab, Google)
-  [/\b(?:sk-[A-Za-z0-9_-]{16,}|gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|xox[abprs]-[A-Za-z0-9-]{10,}|A[KS]IA[0-9A-Z]{16}|glpat-[A-Za-z0-9_-]{20,}|AIza[0-9A-Za-z_-]{35})/g, "•••"],
+  // well-known token shapes, wherever they appear (OpenAI/Anthropic, GitHub, Slack, AWS key id, GitLab, Google, Stripe)
+  [/\b(?:[rsp]k_(?:live|test)_[A-Za-z0-9]{8,}|whsec_[A-Za-z0-9]{16,}|sk-[A-Za-z0-9_-]{16,}|gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|xox[abprs]-[A-Za-z0-9-]{10,}|A[KS]IA[0-9A-Z]{16}|glpat-[A-Za-z0-9_-]{20,}|AIza[0-9A-Za-z_-]{35})/g, "•••"],
   // scheme://user:password@host
   [/\b([a-z][a-z0-9+.-]*:\/\/[^\s/:@]*:)[^\s/@]+@/gi, "$1•••@"],
   [/(authorization\s*:\s*(?:token|digest)\s+)[^\s"']+/gi, "$1•••"],
@@ -19888,6 +19888,15 @@ var SECRET_RES = [
   // a password glued to its flag: mysql -pSECRET (mysqldump, mysqladmin, mariadb), sshpass -p SECRET
   [/(\b(?:mysql|mysqldump|mysqladmin|mariadb(?:-dump)?)\b[^|;&]*?\s-p)("[^"]*"|'[^']*'|[^\s"']+)/gi, "$1•••"],
   [/(\bsshpass\s+-p\s*)("[^"]*"|'[^']*'|\S+)/gi, "$1•••"],
+  // user:password after curl -u / --user / --proxy-user (the user name stays)
+  [/((?:\s--(?:proxy-)?user(?:=|\s+)|\b(?:curl|wget)\b[^|;&]*?\s-[uU]\s*)(["'])[^"':]*:)[^"']*\2/gi, "$1•••$2"],
+  [/((?:\s--(?:proxy-)?user(?:=|\s+)|\b(?:curl|wget)\b[^|;&]*?\s-[uU]\s*)[^\s:"']*:)("[^"]*"|'[^']*'|[^\s"']+)/gi, "$1•••"],
+  // a password piped into sudo -S: echo SECRET | sudo -S
+  [/(\b(?:echo|printf)\s+)("[^"]*"|'[^']*'|[^\s|]+)(\s*\|\s*sudo\s(?:[^|;&]*\s)?-[A-Za-z]*S)/g, "$1•••$3"],
+  // AWS secrets as a separate word: aws configure set aws_secret_access_key VALUE
+  [/(\baws_(?:secret_access_key|session_token)["']?(?:\s*[:=]\s*|\s+))("[^"]*"|'[^']*'|[^\s"']+)/gi, "$1•••"],
+  // DB_PASS=x, PGPASS=x, pass: x (not bypass=, compass=)
+  [/(\b(?:[A-Za-z0-9.-]*[_.-]|pg|my)?pass(?:phrase|wd)?s?["']?\s*[:=]\s*)("[^"]*"|'[^']*'|[^\s"']+)/gi, "$1•••"],
   [/([A-Za-z0-9_.-]*(?:token|secret|passw(?:or)?d|pwd|api[_-]?key|credential|auth)s?["']?\s*[:=]\s*)("[^"]*"|'[^']*'|[^\s"']+)/gi, "$1•••"],
   [/((?:^|\s)--?[A-Za-z0-9_-]*(?:token|secret|passw(?:or)?d|api[_-]?key)s?\s+)("[^"]*"|'[^']*'|\S+)/gi, "$1•••"]
 ];
@@ -19897,6 +19906,256 @@ function sanitizePromptText(s, max) {
   const clean = SECRET_RES.reduce((acc, [re, to]) => acc.replace(re, to), flat).replace(/ {2,}/g, " ").trim();
   const cps = Array.from(clean);
   return cps.length <= max ? clean : cps.slice(0, max - 1).join("").trimEnd() + "…";
+}
+var SHELL_PROMPT_TOOLS = /* @__PURE__ */ new Set(["Bash", "shell", "exec_command", "local_shell", "unified_exec"]);
+var SHELL_ARGS_HINT = "(+ args)";
+var SHELL_SHOWN_WRAPPERS = /* @__PURE__ */ new Set(["sudo", "doas"]);
+var SHELL_HIDDEN_WRAPPERS = /* @__PURE__ */ new Set(["env", "command", "builtin", "exec", "nohup", "time", "nice", "timeout", "if", "then", "else", "elif", "while", "until", "do", "!"]);
+var SHELL_NO_PROGRAM = /* @__PURE__ */ new Set(["for", "select", "case", "esac", "done", "fi", "in"]);
+var SHELL_WRAPPER_VALUE_OPTS = {
+  sudo: /* @__PURE__ */ new Set(["-u", "-g", "-U", "-C", "-D", "-h", "-p", "-r", "-t", "-T", "-R"]),
+  doas: /* @__PURE__ */ new Set(["-u", "-C"]),
+  env: /* @__PURE__ */ new Set(["-u", "-S", "-C", "-P"]),
+  nice: /* @__PURE__ */ new Set(["-n"]),
+  timeout: /* @__PURE__ */ new Set(["-s", "-k"])
+};
+var SHELL_SUBCOMMAND_PROGRAMS = /* @__PURE__ */ new Set([
+  "git",
+  "gh",
+  "npm",
+  "pnpm",
+  "yarn",
+  "bun",
+  "deno",
+  "cargo",
+  "go",
+  "swift",
+  "docker",
+  "podman",
+  "kubectl",
+  "helm",
+  "brew",
+  "pip",
+  "pip3",
+  "uv",
+  "poetry",
+  "terraform",
+  "gcloud",
+  "aws",
+  "az",
+  "systemctl",
+  "launchctl",
+  "xcrun",
+  "vercel",
+  "wrangler",
+  "firebase",
+  "supabase",
+  "rustup",
+  "conda",
+  "apt",
+  "apt-get",
+  "dnf",
+  "agentbridge",
+  "claude",
+  "codex"
+]);
+var SHELL_PROGRAM_RE = /^[A-Za-z0-9][A-Za-z0-9._+-]{0,39}$/;
+var SHELL_SUBCOMMAND_RE = /^[a-z][a-z0-9-]{0,24}$/;
+var SHELL_ASSIGNMENT_RE = /^[A-Za-z_][A-Za-z0-9_]*\+?=/;
+var SHELL_MAX_PROGRAMS = 8;
+function shellSegments(cmd) {
+  const segs = [{ op: "", words: [] }];
+  const heredocs = [];
+  let word = "";
+  let plain = true;
+  let inWord = false;
+  const endWord = () => {
+    if (inWord) segs[segs.length - 1].words.push({ text: word, plain });
+    word = "";
+    plain = true;
+    inWord = false;
+  };
+  const split = (op) => {
+    endWord();
+    segs.push({ op, words: [] });
+  };
+  let i = 0;
+  while (i < cmd.length) {
+    const c = cmd[i];
+    if (c === "\\" && cmd[i + 1] === "\n") {
+      i += 2;
+      continue;
+    }
+    if (c === "\n") {
+      split(";");
+      i++;
+      while (heredocs.length) {
+        const delim = heredocs.shift();
+        for (; ; ) {
+          const nl = cmd.indexOf("\n", i);
+          const line = cmd.slice(i, nl < 0 ? cmd.length : nl);
+          i = nl < 0 ? cmd.length : nl + 1;
+          if (line.trim() === delim || nl < 0) break;
+        }
+      }
+      continue;
+    }
+    if (c === " " || c === "	" || c === "\r") {
+      endWord();
+      i++;
+      continue;
+    }
+    if (c === "#" && !inWord) {
+      while (i < cmd.length && cmd[i] !== "\n") i++;
+      continue;
+    }
+    if (c === "<" && cmd[i + 1] === "<" && cmd[i + 2] !== "<") {
+      endWord();
+      i += 2;
+      if (cmd[i] === "-") i++;
+      while (cmd[i] === " " || cmd[i] === "	") i++;
+      const m = /^(?:'([^']*)'|"([^"]*)"|\\?([^\s;&|()<>]+))/.exec(cmd.slice(i));
+      if (m) {
+        heredocs.push(m[1] ?? m[2] ?? m[3]);
+        i += m[0].length;
+      }
+      segs[segs.length - 1].words.push({ text: "<<", plain: false });
+      continue;
+    }
+    const prev = word[word.length - 1];
+    if (c === "&" && (prev === ">" || prev === "<" || cmd[i + 1] === ">")) {
+      word += c;
+      inWord = true;
+      plain = false;
+      i++;
+      continue;
+    }
+    const two = cmd.slice(i, i + 2);
+    if (two === "&&" || two === "||" || two === "|&" || two === ";;") {
+      split(two === "|&" ? "|" : two === ";;" ? ";" : two);
+      i += 2;
+      continue;
+    }
+    if (c === "|" || c === ";" || c === "&") {
+      split(c);
+      i++;
+      continue;
+    }
+    if (c === "(" || c === ")" || c === "{" && !inWord && /[\s]/.test(cmd[i + 1] ?? " ") || c === "}" && !inWord) {
+      split(";");
+      i++;
+      continue;
+    }
+    inWord = true;
+    if (c === "'") {
+      const e = cmd.indexOf("'", i + 1);
+      word += cmd.slice(i + 1, e < 0 ? cmd.length : e);
+      plain = false;
+      i = e < 0 ? cmd.length : e + 1;
+      continue;
+    }
+    if (c === '"') {
+      let j = i + 1;
+      while (j < cmd.length && cmd[j] !== '"') {
+        if (cmd[j] === "\\") j++;
+        j++;
+      }
+      word += cmd.slice(i + 1, Math.min(j, cmd.length));
+      plain = false;
+      i = j + 1;
+      continue;
+    }
+    if (c === "\\") {
+      word += cmd[i + 1] ?? "";
+      plain = false;
+      i += 2;
+      continue;
+    }
+    if (c === "`" || c === "$" && cmd[i + 1] === "(") {
+      let j = i + 1;
+      let depth = 0;
+      if (c === "`") {
+        while (j < cmd.length && cmd[j] !== "`") j++;
+      } else {
+        for (; j < cmd.length; j++) {
+          if (cmd[j] === "(") depth++;
+          else if (cmd[j] === ")" && --depth === 0) break;
+        }
+      }
+      word += cmd.slice(i, j + 1);
+      plain = false;
+      i = j + 1;
+      continue;
+    }
+    if (c === "$" || c === "*" || c === "?" || c === "<" || c === ">" || c === "~") plain = false;
+    word += c;
+    i++;
+  }
+  endWord();
+  return segs;
+}
+function shellLabel(words) {
+  let k = 0;
+  let dropped = false;
+  const shown = [];
+  const skipAssignments = () => {
+    while (k < words.length && SHELL_ASSIGNMENT_RE.test(words[k].text)) {
+      k++;
+      dropped = true;
+    }
+  };
+  skipAssignments();
+  for (; ; ) {
+    const w = words[k]?.text;
+    if (!w || !(SHELL_SHOWN_WRAPPERS.has(w) || SHELL_HIDDEN_WRAPPERS.has(w))) break;
+    if (SHELL_SHOWN_WRAPPERS.has(w)) shown.push(w);
+    k++;
+    const valueOpts = SHELL_WRAPPER_VALUE_OPTS[w];
+    while (k < words.length && words[k].text.startsWith("-")) {
+      dropped = true;
+      if (valueOpts?.has(words[k].text)) k++;
+      k++;
+    }
+    if (w === "timeout" && /^\d/.test(words[k]?.text ?? "")) {
+      k++;
+      dropped = true;
+    }
+    skipAssignments();
+  }
+  const first = words[k];
+  if (first && SHELL_NO_PROGRAM.has(first.text)) return { label: "", dropped: dropped || words.length > k + 1 };
+  const program = first && first.plain ? first.text.slice(first.text.lastIndexOf("/") + 1) : "";
+  if (!SHELL_PROGRAM_RE.test(program)) return { label: "", dropped: true };
+  shown.push(program);
+  k++;
+  const sub = words[k];
+  if (sub && sub.plain && SHELL_SUBCOMMAND_PROGRAMS.has(program) && SHELL_SUBCOMMAND_RE.test(sub.text)) {
+    shown.push(sub.text);
+    k++;
+  }
+  return { label: shown.join(" "), dropped: dropped || k < words.length };
+}
+function shellSummary(command, max) {
+  if (typeof command !== "string" || max <= 0) return "";
+  const segs = shellSegments(command.slice(0, 4096));
+  const parts = [];
+  let dropped = command.length > 4096;
+  let n = 0;
+  for (const s of segs) {
+    if (!s.words.length) continue;
+    const { label, dropped: d } = shellLabel(s.words);
+    dropped ||= d;
+    if (!label) continue;
+    if (n++ >= SHELL_MAX_PROGRAMS) {
+      dropped = true;
+      continue;
+    }
+    if (parts.length) parts.push(s.op || ";");
+    parts.push(label);
+  }
+  if (!parts.length) return "";
+  const line = parts.join(" ").replace(/ ;/g, ";") + (dropped ? ` ${SHELL_ARGS_HINT}` : "");
+  return sanitizePromptText(line, max);
 }
 
 // ../../packages/protocol/src/records.ts
@@ -20301,7 +20560,7 @@ function startBridgeDetached(cli, env = process.env) {
 }
 
 // src/version.ts
-var PLUGIN_VERSION = "0.4.9";
+var PLUGIN_VERSION = "0.4.10";
 var PLUGIN_NAME = "agentbridge";
 var MCP_SERVER_NAME = "agentbridge";
 var TOOL_NAME_PREFIX = `mcp__plugin_${PLUGIN_NAME}_${MCP_SERVER_NAME}__`;
@@ -20323,12 +20582,18 @@ function patchFiles(patch) {
   const files = [...patch.matchAll(/^\*\*\* (?:Add|Update|Delete) File: (.+)$/gm)].map((m) => lastSegment(m[1].trim()));
   return files.length ? [...new Set(files)].join(", ") : null;
 }
+function shellCommand(c) {
+  if (!Array.isArray(c)) return str(c);
+  const argv = c.filter((x) => typeof x === "string");
+  if (argv.length === 3 && /^(?:\/(?:usr\/)?bin\/)?(?:ba|z|da)?sh$/.test(argv[0]) && /^-[a-z]*c$/.test(argv[1])) return argv[2];
+  return argv.length ? argv.join(" ") : null;
+}
 function promptSummary(tool, input2) {
   const i = input2 && typeof input2 === "object" ? input2 : {};
   let s = null;
-  if (tool === "Bash" || tool === "shell" || tool === "exec_command" || tool === "local_shell") {
-    const c = i["command"] ?? i["cmd"];
-    s = Array.isArray(c) ? c.filter((x) => typeof x === "string").join(" ") : str(c);
+  if (SHELL_PROMPT_TOOLS.has(tool)) {
+    const c = shellCommand(i["command"] ?? i["cmd"]);
+    return c ? shellSummary(c, PROMPT_SUMMARY_CHARS) : "";
   } else if (tool === "apply_patch") {
     const p = str(i["command"]) ?? str(i["patch"]) ?? str(i["input"]);
     s = p ? patchFiles(p) : null;

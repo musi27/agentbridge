@@ -30,7 +30,7 @@ function setup(codexHost = false): { p: PermissionPrompts; file: string; add: (.
     done: () => rmSync(dir, { recursive: true, force: true }),
   };
 }
-const row = { tool: 'Bash', summary: 'npm test', since: T0 };
+const row = { tool: 'Bash', summary: 'npm test', since: T0 }; // a shell command's row: program names only
 
 test('Claude Code: the row stays while the tool call waits; a result or an interrupt after the prompt clears it', () => {
   for (const end of [toolResult, interrupted]) {
@@ -80,7 +80,7 @@ test('a subagent\'s prompt: its own row, checked against its own transcript, kep
   assert.equal(sub, `${x.file.slice(0, -'.jsonl'.length)}/subagents/agent-a1b2.jsonl`);
   assert.equal(subagentTranscript(x.file, '../x'), null);
   mkdirSync(join(sub, '..'), { recursive: true }); writeFileSync(sub, `${JSON.stringify(toolUse(-1, 's1', true))}\n`);
-  const subRow = { tool: 'Bash', summary: 'mkdir ../out', since: T0 + 100 };
+  const subRow = { tool: 'Bash', summary: 'mkdir (+ args)', since: T0 + 100 };
   try {
     x.p.set(1, 's', { tool: 'Bash', summary: 'mkdir ../out', asked_at: T0 + 100 }, T0 + 200, x.file, false, 'a1b2');
     assert.deepEqual(x.get(1), row); // the longest-waiting row of the session: the main agent's
@@ -112,9 +112,29 @@ test('the hook is not trusted: text cleaned again and capped; a wild asked_at is
   p.set(1, 's', { tool: 'Ba‮sh\u001b[2J', summary: `rm ​-rf ${'y'.repeat(900)}`, asked_at: 0 }, T0, null, false);
   const r = p.get(1, 's', T0 + 1, false)!;
   assert.equal(r.tool, 'Bash');
-  assert.ok(r.summary.startsWith('rm -rf yyy'));
-  assert.equal([...r.summary].length, PROMPT_SUMMARY_CHARS);
+  assert.equal(r.summary, 'rm (+ args)');
   assert.equal(r.since, T0);
+  p.set(1, 's', { tool: 'Edit', summary: `notes-${'y'.repeat(900)}`, asked_at: 0 }, T0, null, false);
+  assert.equal([...p.get(1, 's', T0 + 1, false)!.summary].length, PROMPT_SUMMARY_CHARS);
+});
+
+test('a shell row shows program names only, also when an older hook sends the whole command', () => {
+  const rk = 'r' + 'k_live_' + 'A1b2C3d4'.repeat(3); // fake, split for secret scanners
+  const p = new PermissionPrompts();
+  for (const [tool, command, want] of [
+    ['Bash', 'curl -u admin:hunter2 https://api.example.com', 'curl (+ args)'],
+    ['Bash', `STRIPE=${rk} node pay.js`, 'node (+ args)'],
+    ['shell', 'export DB_PASS=hunter2', 'export (+ args)'],
+    ['exec_command', 'echo hunter2 | sudo -S ls', 'echo | sudo ls (+ args)'],
+    ['Bash', 'aws configure set aws_secret_access_key wJalrXUtnFEMI', 'aws configure (+ args)'],
+    ['Bash', 'git diff (+ args)', 'git diff (+ args)'], // what a current hook sends: unchanged
+  ] as const) {
+    p.set(1, 's', { tool, summary: command, asked_at: T0 }, T0, null, false);
+    assert.equal(p.get(1, 's', T0 + 1, false)!.summary, want, command);
+  }
+  // other tools keep their text, with secret-looking values masked
+  p.set(1, 's', { tool: 'WebSearch', summary: 'docs PASS=hunter2', asked_at: T0 }, T0, null, false);
+  assert.equal(p.get(1, 's', T0 + 1, false)!.summary, 'docs PASS=•••');
 });
 
 function withPrompt(): WatchStatus {
@@ -161,7 +181,7 @@ test('over ipc: a prompt event makes a row; the next hook event from the session
     // what the bundled hook sends; the summary of a hostile command is cleaned again by the bridge
     await hookEvent(h, { event: 'prompt', claude_pid: 100, session_id: sid('a'), permission_mode: 'default', transcript_path: transcript, permission_prompt: { tool: 'Bash', summary: 'make deploy \u001b[31mNOW‮', asked_at: Date.now() } });
     const [r] = await prompts();
-    assert.equal(r?.tool, 'Bash'); assert.equal(r?.summary, 'make deploy NOW');
+    assert.equal(r?.tool, 'Bash'); assert.equal(r?.summary, 'make (+ args)');
     const agent = r!.agent;
     assert.equal((await status()).agents.find((a) => a.address === agent)?.activity, 'working');
     // nothing about it is stored: not in the database's events
@@ -184,7 +204,7 @@ test('over ipc: a prompt event makes a row; the next hook event from the session
     // a background subagent's prompt survives the main turn's end; the session's end clears it
     await hookEvent(h, { event: 'prompt', claude_pid: 100, session_id: sid('a'), transcript_path: transcript, permission_prompt: { tool: 'Bash', summary: 'mkdir ../out', asked_at: Date.now(), agent_id: 'a1d47d60' } });
     await hookEvent(h, { event: 'state', claude_pid: 100, session_id: sid('a'), permission_mode: 'default', phase: 'idle' });
-    assert.equal((await prompts())[0]?.summary, 'mkdir ../out');
+    assert.equal((await prompts())[0]?.summary, 'mkdir (+ args)');
     await hookEvent(h, { event: 'end', claude_pid: 100, session_id: sid('a') });
     assert.deepEqual(await prompts(), []);
     const badAgent = await hookEvent(h, { event: 'prompt', claude_pid: 100, session_id: sid('a'), permission_prompt: { tool: 'Bash', summary: '', asked_at: 1, agent_id: '../x' } }).catch((e: Error) => e);

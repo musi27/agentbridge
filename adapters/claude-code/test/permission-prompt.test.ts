@@ -20,7 +20,7 @@ const base = { session_id: SID, transcript_path: '/tmp/t.jsonl', cwd: '/work/pro
 
 test('PermissionRequest -> prompt event with the tool and a short summary, never the full input', () => {
   const p = buildSessionEvent({ ...base, tool_name: 'Bash', tool_input: { command: 'npm test -- --watch', description: 'run the tests' } }, 7, 'claude', 1_000);
-  assert.deepEqual(p, { event: 'prompt', claude_pid: 7, session_id: SID, permission_mode: 'default', transcript_path: '/tmp/t.jsonl', cwd: '/work/proj', permission_prompt: { tool: 'Bash', summary: 'npm test -- --watch', asked_at: 1_000 } });
+  assert.deepEqual(p, { event: 'prompt', claude_pid: 7, session_id: SID, permission_mode: 'default', transcript_path: '/tmp/t.jsonl', cwd: '/work/proj', permission_prompt: { tool: 'Bash', summary: 'npm test (+ args)', asked_at: 1_000 } });
   IPC_METHODS.session_event.params.parse(p);
   const w = buildSessionEvent({ ...base, tool_name: 'Write', tool_input: { file_path: '/Users/someone/proj/src/secret-plan.md', content: 'TOP SECRET BODY' } }, 7, 'claude', 1_000);
   assert.deepEqual(w?.permission_prompt, { tool: 'Write', summary: 'secret-plan.md', asked_at: 1_000 });
@@ -55,9 +55,11 @@ test('the matchers keep our tools out without lookahead (Codex matches with Rust
   }
 });
 
-test('summaries: commands, files, patches, hosts; MCP arguments are never shown', () => {
-  assert.equal(promptSummary('Bash', { command: 'git push\n  --force' }), 'git push --force');
+test('summaries: programs of commands, files, patches, hosts; MCP arguments are never shown', () => {
+  assert.equal(promptSummary('Bash', { command: 'git push\\\n  --force' }), 'git push (+ args)');
   assert.equal(promptSummary('Bash', { command: ['git', 'status'] }), 'git status'); // Codex can send argv
+  assert.equal(promptSummary('shell', { command: ['bash', '-lc', 'cd /work/proj && npm run build'] }), 'cd && npm run (+ args)'); // argv running a script
+  assert.equal(promptSummary('exec_command', { cmd: 'ls -la' }), 'ls (+ args)');
   assert.equal(promptSummary('Edit', { file_path: '/a/b/c.ts', old_string: 'x', new_string: 'y' }), 'c.ts');
   assert.equal(promptSummary('apply_patch', { command: '*** Begin Patch\n*** Update File: src/a.ts\n@@\n-x\n+y\n*** Add File: docs/b.md\n+hello\n*** End Patch' }), 'a.ts, b.md');
   assert.equal(promptSummary('WebFetch', { url: 'https://example.com/path?q=secret' }), 'example.com');
@@ -69,28 +71,39 @@ test('summaries: commands, files, patches, hosts; MCP arguments are never shown'
   assert.equal(toolLabel('mcp__github__create_issue'), 'github: create_issue');
 });
 
-test('summaries are untrusted: escapes, controls, bidi, zero-width and fullwidth look-alikes cleaned, secrets masked, length capped', () => {
-  assert.equal(promptSummary('Bash', { command: 'echo \u001b[31mred\u001b[0m ‮evil​ \u0007bell' }), 'echo red evil bell');
-  assert.equal(promptSummary('Bash', { command: 'ｒｍ -rf /tmp/x' }), 'rm -rf /tmp/x');
-  assert.equal(promptSummary('Bash', { command: 'curl -H "Authorization: Bearer abcdefghijklmnop" https://api.example.com' }), 'curl -H "Authorization: Bearer •••" https://api.example.com');
-  assert.equal(promptSummary('Bash', { command: 'GITHUB_TOKEN=ghp_abc123 gh pr list' }), 'GITHUB_TOKEN=••• gh pr list');
-  assert.equal(promptSummary('Bash', { command: 'mysql -u root --password hunter2' }), 'mysql -u root --password •••');
+test('shell commands show program names only: no argument, assignment or piped value reaches the row', () => {
   // fake values, split so secret scanners don't flag this file
-  const gh = 'gh' + 'p_' + 'A1b2'.repeat(9); const pat = 'github' + '_pat_' + 'x9'.repeat(20); const sk = 's' + 'k-proj-' + 'Zz09'.repeat(6);
-  const slack = 'xo' + 'xb-' + '1234567890-abcdef'; const aws = 'AK' + 'IA' + 'ABCDEFGHIJ234567';
-  assert.equal(promptSummary('Bash', { command: 'git clone https://deploy:hunter2@git.example.com/r.git' }), 'git clone https://deploy:•••@git.example.com/r.git');
-  assert.equal(promptSummary('Bash', { command: 'psql postgres://app:s3cr3t@db:5432/x' }), 'psql postgres://app:•••@db:5432/x');
-  assert.equal(promptSummary('Bash', { command: `curl -H "Authorization: token ${gh}" https://api.github.com` }), 'curl -H "Authorization: token •••" https://api.github.com');
-  assert.equal(promptSummary('Bash', { command: `echo ${gh} ${pat} ${sk} ${slack} ${aws}` }), 'echo ••• ••• ••• ••• •••');
-  assert.equal(promptSummary('Bash', { command: 'mysql -u root -phunter2 shop' }), 'mysql -u root -p••• shop');
-  assert.equal(promptSummary('Bash', { command: 'mysqldump -h db -p"pa ss" shop' }), 'mysqldump -h db -p••• shop');
-  assert.equal(promptSummary('Bash', { command: 'sshpass -p hunter2 ssh host' }), 'sshpass -p ••• ssh host');
-  // ordinary commands are left alone
-  assert.equal(promptSummary('Bash', { command: 'npm run build -- -p 3000 && open https://example.com/a:b' }), 'npm run build -- -p 3000 && open https://example.com/a:b');
-  assert.equal(promptSummary('Bash', { command: 'grep -p pattern skills.md' }), 'grep -p pattern skills.md');
-  const long = promptSummary('Bash', { command: 'x'.repeat(10_000) });
+  const rk = 'r' + 'k_live_' + 'A1b2C3d4'.repeat(3); const awsSecret = 'wJalr' + 'XUtnFEMI/K7MDENG/bPxRfiCY';
+  const cases: Array<[string, string]> = [
+    ['curl -u admin:hunter2 https://api.example.com', 'curl (+ args)'],
+    [`STRIPE=${rk} node pay.js`, 'node (+ args)'],
+    ['export DB_PASS=hunter2', 'export (+ args)'],
+    ['echo hunter2 | sudo -S ls', 'echo | sudo ls (+ args)'],
+    [`aws configure set aws_secret_access_key ${awsSecret}`, 'aws configure (+ args)'],
+    ['psql postgres://bob:pw@db/x', 'psql (+ args)'],
+    ['curl -H "X-Api-Key: abc123" https://api.example.com', 'curl (+ args)'],
+    ['mysql -ppw shop', 'mysql (+ args)'],
+    ['gh auth login --with-token < token.txt', 'gh auth (+ args)'],
+  ];
+  for (const [command, want] of cases) {
+    const got = promptSummary('Bash', { command });
+    assert.equal(got, want, command);
+    for (const secret of ['hunter2', rk, awsSecret, 'abc123', 'pw@', 'token.txt']) assert.ok(!got.includes(secret), `${command} leaks ${secret}`);
+  }
+  // here-document bodies and command substitutions are never shown
+  assert.equal(promptSummary('Bash', { command: 'cat <<EOF > .env\nAPI=hunter2\nEOF\nls' }), 'cat; ls (+ args)');
+  assert.equal(promptSummary('Bash', { command: '$(cat key.txt) --go' }), '');
+});
+
+test('summaries are untrusted: escapes, controls, bidi, zero-width and fullwidth look-alikes cleaned, length capped', () => {
+  assert.equal(promptSummary('Bash', { command: 'echo \u001b[31mred\u001b[0m ‮evil​ \u0007bell' }), 'echo (+ args)');
+  assert.equal(promptSummary('Bash', { command: 'ｒｍ -rf /tmp/x' }), '');  // a fullwidth program name is not a plain one
+  assert.equal(promptSummary('Bash', { command: 'ls' }), 'ls');
+  assert.equal(promptSummary('WebSearch', { query: 'docs ‮evil​ with api_key=hunter2' }), 'docs evil with api_key=•••');
+  const long = promptSummary('WebSearch', { query: 'x'.repeat(10_000) });
   assert.equal([...long].length, PROMPT_SUMMARY_CHARS);
   assert.ok(long.endsWith('…'));
+  assert.ok([...promptSummary('Bash', { command: Array.from({ length: 50 }, (_, n) => `prog${n}`).join(' && ') })].length <= PROMPT_SUMMARY_CHARS);
 });
 
 test('runHook: a prompt is reported and the output stays empty (no decision); the bridge is never started', async (t) => {

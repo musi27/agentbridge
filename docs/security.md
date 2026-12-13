@@ -97,9 +97,18 @@ for its own session, so check which session you are in before you answer.
 
 A Claude Code or Codex session waiting at its own permission prompt shows as a read-only row. Only the session can
 answer it. The `PermissionRequest` hook reports the prompt and prints nothing, so Claude Code and Codex show their
-prompt as before. agentbridge's own tools are left out. The summary is untrusted model text: it is cleaned, likely
-secrets are masked (best effort) and it is cut to 160 characters. Nothing is written to disk, and the rows have no
-buttons.
+prompt as before. agentbridge's own tools are left out. The summary is untrusted model text:
+
+- Shell commands (Claude Code `Bash`, Codex's shell tools) show only the program names, never arguments: `curl -u
+  admin:pw https://…` shows `curl (+ args)`, `echo pw | sudo -S ls` shows `echo | sudo ls (+ args)`. Leading
+  `VAR=value` assignments, `sudo`'s options and wrappers like `env` and `timeout` are left out; a few tools keep their
+  subcommand (`git diff`, `npm run`). Here-document bodies and `$(…)` are never shown. The bridge applies this again to
+  what the hook sends.
+- File tools show the file's name, web tools the host, MCP tools nothing.
+- Any text still shown is cleaned, likely secrets are masked (best effort: `TOKEN=`, `DB_PASS=`, `curl -u user:pw`,
+  Stripe and other known key shapes) and it is cut to 160 characters.
+
+Nothing is written to disk, and the rows have no buttons.
 
 ### What testing verified (Claude Code 2.1.330)
 

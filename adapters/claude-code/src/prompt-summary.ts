@@ -1,8 +1,8 @@
 // "Needs you" rows for a session's own permission prompt (0.4.7, SPEC §10): what the PermissionRequest hook reports.
 // Read-only: the hook never answers the prompt (it prints nothing), and the bridge only shows a row. The tool input is
 // written by the model (or by whatever it read), so everything here is untrusted text: only the tool's name and a short
-// cleaned summary leave this process, never the full command, a patch or file contents.
-import { sanitizePromptText } from '@agentbridge/protocol';
+// cleaned summary leave this process, never a command's arguments, a patch or file contents.
+import { sanitizePromptText, shellSummary, SHELL_PROMPT_TOOLS } from '@agentbridge/protocol';
 import { TOOL_NAME_PREFIX } from './version.ts';
 
 /** The tool name shown in the row, at most this many characters. */
@@ -42,13 +42,22 @@ function patchFiles(patch: string): string | null {
   return files.length ? [...new Set(files)].join(', ') : null;
 }
 
-/** A short line about what the tool wants to do: the command, the file's name, the host. Empty when unsure. */
+/** A shell tool's command as one line. Codex can send argv: `["bash", "-lc", "<script>"]` is the script itself. */
+function shellCommand(c: unknown): string | null {
+  if (!Array.isArray(c)) return str(c);
+  const argv = c.filter((x): x is string => typeof x === 'string');
+  if (argv.length === 3 && /^(?:\/(?:usr\/)?bin\/)?(?:ba|z|da)?sh$/.test(argv[0]!) && /^-[a-z]*c$/.test(argv[1]!)) return argv[2]!;
+  return argv.length ? argv.join(' ') : null;
+}
+
+/** A short line about what the tool wants to do: the command's programs, the file's name, the host. Empty when unsure. */
 export function promptSummary(tool: string, input: unknown): string {
   const i = (input && typeof input === 'object' ? input : {}) as Record<string, unknown>;
   let s: string | null = null;
-  if (tool === 'Bash' || tool === 'shell' || tool === 'exec_command' || tool === 'local_shell') {
-    const c = i['command'] ?? i['cmd'];
-    s = Array.isArray(c) ? c.filter((x) => typeof x === 'string').join(' ') : str(c);
+  if (SHELL_PROMPT_TOOLS.has(tool)) {
+    // program names only, never arguments: a command line can carry passwords and keys in any form (§7.3)
+    const c = shellCommand(i['command'] ?? i['cmd']);
+    return c ? shellSummary(c, PROMPT_SUMMARY_CHARS) : '';
   } else if (tool === 'apply_patch') {
     const p = str(i['command']) ?? str(i['patch']) ?? str(i['input']);
     s = p ? patchFiles(p) : null;

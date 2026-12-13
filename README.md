@@ -183,7 +183,7 @@ If `uninstall` can't run, see [troubleshooting](docs/troubleshooting.md#uninstal
 
 ## Status and license
 
-**Status: v0.4.9 (macOS only).** 
+**Status: v0.4.10 (macOS only).** 
 
 [MIT](LICENSE). AgentBridge is not affiliated with, endorsed by or sponsored by xAI, SpaceX Super Intelligence LLC,
 Cursor (Anysphere, Inc.), Anthropic, OpenAI or Google. Grok, Claude, Claude Code, Cursor, Codex and Antigravity are trademarks of their
