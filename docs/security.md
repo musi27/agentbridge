@@ -72,8 +72,9 @@ first three arguments, each cut to 60 characters, so `bridge_confirm` takes copi
 Antigravity's permission prompt doesn't list a tool's arguments, so agentbridge's PreToolUse hook makes it ask before every
 `bridge_confirm`, with a reason built from the approval as issued. A confirm counts only if that hook asked for it
 ([setup-antigravity.md](setup-antigravity.md#how-approval-works-in-antigravity)). Sessions that skip prompts
-(`--dangerously-skip-permissions`, Tool Permission "always-proceed") count as bypass mode. The bridge can't see
-auto-run settings in the IDE or desktop app, such as Turbo (untested), so keep them off. Antigravity runs global and
+(`--dangerously-skip-permissions`, Tool Permission "always-proceed") count as bypass mode. The IDE and desktop app keep auto-run settings, such as the Turbo permission preset (which
+allows MCP tools without asking), where the bridge can't read them, so their conversations never approve in chat:
+their hook answers `deny` and the approval waits for the menu bar or `agentbridge approve`. Antigravity runs global and
 project hooks (`.agents/hooks.json`) without review; trust only folders you know.
 
 ### Approving from the menu bar

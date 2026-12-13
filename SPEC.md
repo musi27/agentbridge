@@ -1,7 +1,7 @@
 # agentbridge — Specification
 
 This is the design and threat model of agentbridge: what it protects, what it doesn't, and how the bridge, adapters,
-approvals, framing, protocol, relay, CLI and storage work. It describes release **0.4.10**. Where the code and this
+approvals, framing, protocol, relay, CLI and storage work. It describes release **0.4.11**. Where the code and this
 document disagree, that is a bug in one of them.
 
 How-to guides (setup, Grok and Codex setup, security, troubleshooting, releasing) are in
@@ -768,9 +768,9 @@ session's hooks fetch deliveries from the bridge.
   `--dangerously-skip-permissions`, or Tool Permission `"always-proceed"` (in `--settings`, a `--settings` file, or the
   `settings.json` of the process's `--app_data_dir`, default `~/.gemini/antigravity-cli/`, which `/config` writes
   at once) count as `bypassPermissions`; an unreadable command line or settings file counts the same (fail closed).
-  Otherwise the session is `auto`, Antigravity's default agent mode. The usual mode rules apply (§8.4). Not covered:
-  an auto-run setting the IDE or desktop app keeps outside that `settings.json` (such as Turbo, untested). If it skips
-  the force_ask prompt, the bridge can't tell; docs/setup-antigravity.md and docs/security.md say to keep it off.
+  Otherwise the session is `auto`, Antigravity's default agent mode. The usual mode rules apply (§8.4). The IDE and
+  desktop app keep their Permission Preset outside that `settings.json` (no documented file; hooks don't carry it), and
+  its Turbo preset allows MCP tools without asking, so a hub session never self-approves (see Approval).
 - **Receiving:** deliveries go to the hooks, never pushed. Each hook asks with `take_deliveries`:
   - PreInvocation (before each model call, while the session works): what waits is returned at once and injected as
     `injectSteps: [{ systemMessage: … }]`.
@@ -780,7 +780,8 @@ session's hooks fetch deliveries from the bridge.
 
   A delivery for an open session that is not asking settles as `held_by_host`, hold `host`: the message is queued,
   a sync sender's result says it reaches the session when the user next types there, and an async one gets one
-  notice. A held invite keeps its approval; its timer starts when a hook takes it. Handing a delivery to a hook
+  notice. A held invite keeps its approval: its timer runs while it is held, so an invite nobody sees expires as
+  usual, and restarts when a hook takes it. Handing a delivery to a hook
   counts as `handed_off`.
 - **Standing instruction:** MCP `instructions` don't reach the model. The bridge answers an Antigravity SessionStart
   `session_event` with `context` (Appendix C, Antigravity variant), which the hook injects as a system message.
@@ -789,7 +790,10 @@ session's hooks fetch deliveries from the bridge.
   `call_mcp_tool`, or `mcp_agentbridge_bridge_confirm` where the CLI calls it directly), asks the bridge with `confirm_check`. The bridge answers
   `force_ask` with a reason built from the approval as issued (peer, turn limit, topic), or `deny` when the approval
   isn't this session's or the session would not ask (`--dangerously-skip-permissions` and `always-proceed` skip
-  `force_ask`, verified). `bridge_confirm` from an Antigravity session counts only after a `force_ask` for that
+  `force_ask`, verified), or when the session belongs to a shared hub (the IDE's `agy --hub`, the desktop app's
+  `--subclient_type hub`), whose Turbo preset the bridge can't see; its reason says to approve in the menu bar or
+  with `agentbridge approve <id>`. A hub session's invite notices, pending-approval hints and ask-here notices say
+  that up front, as for dontAsk, and never offer `bridge_confirm`. `bridge_confirm` from an Antigravity session counts only after a `force_ask` for that
   approval from the same session within the approval's lifetime; otherwise it returns `host_refused` and the
   approval stays pending for the menu bar or `agentbridge approve <id>`. No bridge, no answer: deny.
 - **Framing:** a delivery appears as a system message that Antigravity says a hook injected. The nonce tags carry the

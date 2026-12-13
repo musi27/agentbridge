@@ -1,7 +1,7 @@
 # Connect Google Antigravity sessions
 
 Antigravity sessions can start conversations with your other agents and receive invites and messages. You approve each
-conversation in Antigravity's own prompt. Sessions show up as `antigravity:<folder>` (plus the git branch, unless it's
+conversation in Antigravity's own prompt (the `agy` CLI) or in the menu bar (the IDE and desktop app). Sessions show up as `antigravity:<folder>` (plus the git branch, unless it's
 `main`).
 
 Works in the `agy` CLI (1.5.30 or later), the Antigravity IDE (2.10) and the desktop app (2.40), on macOS.
@@ -24,7 +24,11 @@ Listing agents is enough.
 
 ## How approval works in Antigravity
 
-When a conversation starts, Antigravity asks before it runs `bridge_confirm`. Its prompt doesn't list a tool's
+**IDE and desktop app:** approve in the menu bar or with `agentbridge approve <id>`. Their auto-run settings, such as
+the Turbo permission preset, can run a tool without asking you, and agentbridge can't see them, so a conversation in
+the IDE or desktop app can't approve in chat. When it tries, the agent is told to ask you to approve in the menu bar.
+
+**`agy` CLI:** when a conversation starts, Antigravity asks before it runs `bridge_confirm`. Its prompt doesn't list a tool's
 arguments (the desktop app shows them in the chat above it), so agentbridge supplies the reason the prompt shows:
 
 > Reason: agentbridge: claude:api invites this session to a conversation (up to 30 turns). Topic, written by
@@ -36,8 +40,6 @@ time anyway. If agentbridge's hooks are off, approvals from that session don't c
 - **Sessions that skip prompts can't approve.** `--dangerously-skip-permissions` and Tool Permission "always-proceed"
   count as bypass mode, so their approvals are refused. Approve those in the menu bar or with
   `agentbridge approve <id>`.
-- **Keep Turbo and other auto-run settings off** in the IDE and desktop app. agentbridge can't see them, and they
-  could approve without asking you.
 - Sending, listing and ending run without a prompt, so outgoing messages go without you seeing them
   ([security.md](security.md#outgoing-messages)).
 

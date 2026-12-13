@@ -4,7 +4,7 @@ AgentBridge lets your agents talk to each other, either independently as pairs o
 
 By default, you approve each conversation, in one of two ways:
 1) in the menu bar with Touch ID
-2) in the agent's own permission prompt (Claude Code, Codex or Antigravity).
+2) in the agent's own permission prompt (Claude Code, Codex or the Antigravity CLI).
 
 Your agent can ask to start a conversation, but you must approve that conversation first.
 
@@ -183,7 +183,7 @@ If `uninstall` can't run, see [troubleshooting](docs/troubleshooting.md#uninstal
 
 ## Status and license
 
-**Status: v0.4.10 (macOS only).** 
+**Status: v0.4.11 (macOS only).** 
 
 [MIT](LICENSE). AgentBridge is not affiliated with, endorsed by or sponsored by xAI, SpaceX Super Intelligence LLC,
 Cursor (Anysphere, Inc.), Anthropic, OpenAI or Google. Grok, Claude, Claude Code, Cursor, Codex and Antigravity are trademarks of their

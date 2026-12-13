@@ -13,6 +13,8 @@ const topicPart = (author: string, topic: string): NoticePart => untrusted(`Topi
 
 export interface InviteOpts {
   facts: ApprovalFacts; conversationId: string; autoModeWarning: boolean; dontAsk: boolean; codex?: boolean;
+  /** An Antigravity IDE or desktop-app conversation: it approves only in the menu bar or with the CLI (§11b). */
+  hub?: boolean;
   /** The menu-bar panel is running: the user answers there, unless they ask to answer in the session. */
   menuBar?: boolean;
   /** Group invite (§7.4 E): who invites, and the other members (full addresses). */
@@ -30,7 +32,7 @@ export function inviteNotice(o: InviteOpts): OutboundNotice {
     ...(g?.remotePauseAfter !== undefined ? [trusted(`${g.inviter} is a Grok bot: it started this group from outside this computer, through the relay. After ${g.remotePauseAfter} messages in a row the group pauses, and only the user can continue it, on this computer. Any member can leave the group; it ends for everyone when ${g.inviter} ends it or the last other member leaves.`)] : []),
     topicPart(g ? g.inviter : f.peer, f.topic),
     // a dontAsk session can't show the prompt: the hint says where the user answers instead
-    trusted(o.dontAsk ? dontAskHint(f.approval_id, o.menuBar)
+    trusted(o.dontAsk || o.hub ? dontAskHint(f.approval_id, o.menuBar, o.hub)
       : `${o.menuBar ? 'The user can answer this invitation in AgentBridge, in the menu bar: tell them about it, then wait. Only if they ask to answer in this session: to' : 'To'} accept, call bridge_confirm with: ${confirmFields(f, { codex: o.codex, group: !!g, topic: 'exactly as above' })}`),
     trusted(`To decline, call bridge_decline(conversation_id=${o.conversationId}).`),
   ];
@@ -45,19 +47,20 @@ function confirmFields(f: ApprovalFacts, o: { codex?: boolean | undefined; group
   return `${o.codex ? `about=<the topic ${o.topic}>, agent=${peer}, allowed_turns=${f.turn_limit}, ` : ''}approval_id=${f.approval_id}, kind=${f.kind}, peer=${peer}, direction=${f.direction}, topic=<${o.topic}>, turn_limit=${f.turn_limit}.${o.group ? ' The peer is the text between the quotes, without them.' : ''}`;
 }
 
-export const dontAskHint = (approvalId: string, menuBar = false): string =>
-  `This session is in dontAsk mode, so Claude Code cannot show the approval prompt. The user can approve ${menuBar ? 'in AgentBridge, in the menu bar, or ' : ''}in a terminal with: agentbridge approve ${approvalId}`;
+/** `hub`: an Antigravity IDE or desktop-app conversation, which never approves in chat (§11b). */
+export const dontAskHint = (approvalId: string, menuBar = false, hub = false): string =>
+  `${hub ? 'This conversation runs in the Antigravity IDE or desktop app, whose auto-run settings (such as Turbo) could skip the approval prompt, so it cannot approve conversations itself' : 'This session is in dontAsk mode, so Claude Code cannot show the approval prompt'}. The user can approve ${menuBar || hub ? 'in AgentBridge, in the menu bar, or ' : ''}in a terminal with: agentbridge approve ${approvalId}`;
 
 /** The menu-bar panel stopped while a request waited for the user there: the session asks after all. */
-export const askHereNotice = (f: ApprovalFacts, o: { codex: boolean; group: boolean; dontAsk: boolean }): OutboundNotice =>
-  make('approval_ask_here', 'info', [trusted(`The request with ${f.peer} can no longer be answered in the menu bar. ${o.dontAsk ? dontAskHint(f.approval_id)
+export const askHereNotice = (f: ApprovalFacts, o: { codex: boolean; group: boolean; dontAsk: boolean; hub?: boolean }): OutboundNotice =>
+  make('approval_ask_here', 'info', [trusted(`The request with ${f.peer} can no longer be answered in the menu bar. ${o.dontAsk || o.hub ? dontAskHint(f.approval_id, false, o.hub)
     : `Ask the user here: call bridge_confirm with: ${confirmFields(f, { codex: o.codex, group: o.group, topic: 'exactly as in the request' })}`}`)]);
 
 /** The result hint while the menu-bar panel asks the user (`canConfirm`: the session could also show its own prompt). */
-export const menuBarHint = (approvalId: string, canConfirm: boolean, codex: boolean): string =>
+export const menuBarHint = (approvalId: string, canConfirm: boolean, codex: boolean, hub = false): string =>
   `The request is waiting for the user in AgentBridge, in the menu bar. Tell them, then wait: a notice brings their answer. ${canConfirm
     ? `Do not call bridge_confirm unless the user asks to answer in this session; then pass exactly the approval fields below${codex ? ', plus about = topic, agent = peer and allowed_turns = turn_limit' : ''}.`
-    : dontAskHint(approvalId, true)}`;
+    : dontAskHint(approvalId, true, hub)}`;
 
 export const ALREADY_APPROVED = 'The user had already approved this outside the session.';
 export const ALREADY_DECLINED = 'The user had already declined this outside the session.';
@@ -280,7 +283,7 @@ export function antigravityPromptReason(f: ApprovalFacts): string {
 
 /** The PreToolUse hook's deny reason when Antigravity would not ask the user (skip-permissions, always-proceed). */
 export const antigravityUnsafeReason = (approvalId: string, why: string): string =>
-  `agentbridge: this Antigravity session runs without permission prompts (${why}), so it cannot approve conversations itself. The request is still pending: tell the user to approve it in AgentBridge, in the menu bar, or in a terminal with: agentbridge approve ${approvalId}`;
+  `agentbridge: this Antigravity session may run tools without asking the user (${why}), so it cannot approve conversations itself. The request is still pending: tell the user to approve it in AgentBridge, in the menu bar, or in a terminal with: agentbridge approve ${approvalId}`;
 
 /** bridge_confirm from an Antigravity session whose prompt agentbridge's hook did not ask for. */
 export const antigravityNotAskedHint = (approvalId: string): string =>

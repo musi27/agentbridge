@@ -31426,7 +31426,7 @@ function renderToolResult(r, nonce2, host2 = "claude") {
 }
 
 // src/version.ts
-var PLUGIN_VERSION = "0.4.10";
+var PLUGIN_VERSION = "0.4.11";
 var PLUGIN_NAME = "agentbridge";
 var MCP_SERVER_NAME = "agentbridge";
 var TOOL_NAME_PREFIX = `mcp__plugin_${PLUGIN_NAME}_${MCP_SERVER_NAME}__`;

@@ -661,6 +661,14 @@ export class Engine {
     return { decision: 'force_ask', reason: N.antigravityPromptReason(a.facts) };
   }
 
+  /**
+   * An Antigravity IDE or desktop-app conversation (a shared hub, linked by its conversation id): its auto-run settings
+   * such as Turbo are out of the bridge's sight, so it approves only in the menu bar or with the CLI (§11b).
+   */
+  private antigravityHub(p: ParticipantRow): boolean {
+    return p.agent === 'antigravity' && typeof this.links.get(p.id)?.key === 'string';
+  }
+
   private refFor(p: ParticipantRow): ParticipantRef {
     const nonce = this.links.get(p.id)?.nonce;
     return { participant_id: p.id, address: address(p), agent: p.agent, ...(nonce ? { tag_nonce: nonce } : {}), ...((p.agent === 'codex' || p.agent === 'antigravity') && p.session_id ? { session_id: p.session_id } : {}) };
@@ -885,7 +893,7 @@ export class Engine {
     this.event('info', 'approval_issued', { approval_id: appr.facts.approval_id, kind: 'accept', peer: address(from), conversation_id: c.id }, to.id, c.id);
     const now = this.clock.now();
     this.store.updateConversation(c.id, { invite_issued_at: now, queued: 0, updated_at: now });
-    const notice = N.inviteNotice({ facts: appr.facts, conversationId: c.id, autoModeWarning: to.permission_mode === 'auto', dontAsk: !canConfirm(to.permission_mode), codex: to.agent === 'codex', menuBar: this.leftToPanel(appr.facts.approval_id) });
+    const notice = N.inviteNotice({ facts: appr.facts, conversationId: c.id, autoModeWarning: to.permission_mode === 'auto', dontAsk: !canConfirm(to.permission_mode), hub: this.antigravityHub(to), codex: to.agent === 'codex', menuBar: this.leftToPanel(appr.facts.approval_id) });
     const d = this.pipeline.enqueue({
       participant_id: to.id, conversation_id: c.id, message_ids: [],
       item: { conversation: this.header(this.store.conversation(c.id)!, to.id), messages: [], notices: [notice], reply_to: null },
@@ -918,12 +926,12 @@ export class Engine {
    * stay in the result, so the user can still ask to answer in the session.
    */
   private approvalResult(p: ParticipantRow, a: Approval, conversationId?: string): ToolResult {
-    const id = a.facts.approval_id; const menuBar = this.leftToPanel(id); const can = canConfirm(p.permission_mode);
+    const id = a.facts.approval_id; const menuBar = this.leftToPanel(id); const can = canConfirm(p.permission_mode); const hub = this.antigravityHub(p);
     return {
       status: menuBar ? 'awaiting_local_approval' : 'pending_approval', approval: a.facts,
       ...(conversationId ? { conversation_id: conversationId } : {}),
       ...(p.permission_mode === 'auto' ? { warning: AUTO_MODE_WARNING } : {}),
-      ...(menuBar ? { hint: N.menuBarHint(id, can, p.agent === 'codex') } : !can ? { hint: N.dontAskHint(id) } : {}),
+      ...(menuBar ? { hint: N.menuBarHint(id, can && !hub, p.agent === 'codex', hub) } : !can || hub ? { hint: N.dontAskHint(id, false, hub) } : {}),
     };
   }
 
@@ -948,6 +956,7 @@ export class Engine {
       return fail(chk.reason, chk.reason === 'approval_mismatch' ? { hint: 'The confirmed facts differ from the approval as issued. Ask the user to approve the facts exactly as issued, or cancel.' } : {});
     }
     if (!canConfirm(p.permission_mode)) return fail('approval_unavailable', { hint: N.dontAskHint(facts.approval_id) });
+    if (this.antigravityHub(p)) return fail('host_refused', { hint: N.dontAskHint(facts.approval_id, false, true) });
     if (p.agent === 'antigravity') {
       // Antigravity asks only because agentbridge's PreToolUse hook said force_ask (§11b): without that record the call
       // may have run with no prompt (hook missing or disabled, a setting that skips prompts). Fail closed.
@@ -1531,7 +1540,7 @@ export class Engine {
     this.event('info', 'approval_issued', { approval_id: appr.facts.approval_id, kind: 'accept', peer, conversation_id: c.id }, to.id, c.id);
     const now = this.clock.now();
     this.store.updateConversation(c.id, { invite_issued_at: c.invite_issued_at ?? now, queued: 0, updated_at: now });
-    const notice = N.inviteNotice({ facts: appr.facts, conversationId: c.id, autoModeWarning: to.permission_mode === 'auto', dontAsk: !canConfirm(to.permission_mode), codex: to.agent === 'codex', menuBar: this.leftToPanel(appr.facts.approval_id), group: { inviter: address(from), others: others.map(address), ...(c.origin === 'relay' ? { remotePauseAfter: pol.limits.group_pause_after } : {}) } });
+    const notice = N.inviteNotice({ facts: appr.facts, conversationId: c.id, autoModeWarning: to.permission_mode === 'auto', dontAsk: !canConfirm(to.permission_mode), hub: this.antigravityHub(to), codex: to.agent === 'codex', menuBar: this.leftToPanel(appr.facts.approval_id), group: { inviter: address(from), others: others.map(address), ...(c.origin === 'relay' ? { remotePauseAfter: pol.limits.group_pause_after } : {}) } });
     const d = this.pipeline.enqueue({
       participant_id: to.id, conversation_id: c.id, message_ids: [],
       item: { conversation: this.header(this.store.conversation(c.id)!, to.id), messages: [], notices: [notice], reply_to: null },
@@ -2151,7 +2160,7 @@ export class Engine {
       if (!a || !p || p.state === 'closed' || p.state === 'gone') continue;
       const c = a.context.kind === 'start' ? null : this.store.conversation(a.context.conversation_id) ?? null;
       const group = a.context.kind === 'start' ? !!a.context.member_ids : !!c && isGroup(c);
-      this.notify(p.id, c, N.askHereNotice(a.facts, { codex: p.agent === 'codex', group, dontAsk: !canConfirm(p.permission_mode) }));
+      this.notify(p.id, c, N.askHereNotice(a.facts, { codex: p.agent === 'codex', group, dontAsk: !canConfirm(p.permission_mode), hub: this.antigravityHub(p) }));
     }
   }
 

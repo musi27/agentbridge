@@ -150,14 +150,35 @@ test('antigravity hub: two conversations of one desktop-app window are two parti
     // a Claude session talks to the second conversation; only that conversation's hooks receive it
     const cl = await claudeSession(h, 3900, '/w/api');
     const r = await b.tool('bridge_start_conversation', { peer: 'claude:api', topic: 'second', first_message: 'hi from b' });
-    assert.equal((await check(h, HUB, B, r.approval!.approval_id)).decision, 'force_ask');
+    // the result sends the user to the menu bar up front, and never offers bridge_confirm
+    assert.equal(r.status, 'pending_approval');
+    assert.match(r.hint!, /Antigravity IDE or desktop app/); assert.match(r.hint!, new RegExp(`agentbridge approve ${r.approval!.approval_id}`));
+    assert.doesNotMatch(r.hint!, /bridge_confirm/);
+    // IDE and desktop-app conversations never approve in chat: Turbo may run bridge_confirm without force_ask's prompt
+    const c = await check(h, HUB, B, r.approval!.approval_id);
+    assert.equal(c.decision, 'deny');
+    assert.match(c.reason, /Turbo/); assert.match(c.reason, new RegExp(`agentbridge approve ${r.approval!.approval_id}`));
     assert.equal((await check(h, HUB, A, r.approval!.approval_id)).decision, 'deny', 'not asked in the other conversation');
-    const st = await b.tool('bridge_confirm', r.approval);
+    // so a bridge_confirm that ran anyway (hook skipped) doesn't count, and the approval stays pending
+    const self = await b.tool('bridge_confirm', r.approval);
+    assert.equal(self.status, 'failed'); assert.equal(self.reason, 'host_refused');
+    // the user approves in the menu bar instead
+    const cli = await IpcClient.open(h.svc.paths.socket, 'cli');
+    const st = await cli.request('cli.approve', { approval_id: r.approval!.approval_id, via: 'menu_bar' }) as { conversation_id: string };
+    cli.close();
     await cl.tool('bridge_confirm', inviteFacts(await cl.waitPost(/approval_id=/)));
     await cl.waitPost(/hi from b/);
     assert.equal((await cl.tool('bridge_send', { conversation_id: st.conversation_id!, body: 'for b only' })).status, 'queued');
     assert.deepEqual(await take(h, HUB, A, 'invocation'), []);
     assert.ok((await take(h, HUB, B, 'invocation')).some((t) => /for b only/.test(t)));
+    // an invite to a hub conversation: approve in the menu bar or with the CLI, not bridge_confirm
+    const inv = await cl.tool('bridge_start_conversation', { peer: a.reg.address, topic: 'third', first_message: 'hi a' });
+    await cl.tool('bridge_confirm', inv.approval);
+    const [notice] = await take(h, HUB, A, 'invocation');
+    assert.match(notice!, /wants to start a conversation/);
+    assert.match(notice!, /Antigravity IDE or desktop app/); assert.match(notice!, /agentbridge approve [0-9A-Z]{26}/);
+    assert.doesNotMatch(notice!, /call bridge_confirm/);
+    assert.match(notice!, /To decline, call bridge_decline/);
     a.close(); b.close(); cl.close();
   } finally { await h.stop(); cleanup(h); }
 });

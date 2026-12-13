@@ -9,7 +9,7 @@ import {
 import { BRIDGE_VERSION, isEngineError, type Engine } from '../core/engine.ts';
 import { homedir } from 'node:os';
 import { isDescendant, isSharedCodex, type PeerResolver } from './peer.ts';
-import { antigravityUnsafe, isSharedAntigravity } from './antigravity.ts';
+import { antigravityUnsafe, isSharedAntigravity, HUB_CANNOT_CONFIRM } from './antigravity.ts';
 import { handleCli, type CliContext } from './cli-methods.ts';
 
 export interface IpcServerOptions {
@@ -228,7 +228,10 @@ export class IpcServer {
       const key = shared ? p.data.session_id : p.data.claude_pid;
       if ('phase' in p.data) return { result: { texts: await engine.takeDeliveries(key, p.data.session_id, p.data.phase, { alive: () => !c.closed }) } };
       const d = p.data as { approval_id: string; session_id: string };
-      return { result: engine.confirmCheck(key, d.session_id, d.approval_id, await this.antigravityUnsafe(p.data.claude_pid)) };
+      // The IDE and desktop app (a shared hub) keep auto-run settings such as the Turbo preset where the bridge can't
+      // read them, and Turbo may run the tool without showing force_ask's prompt: their sessions never self-approve.
+      const unsafe = shared ? HUB_CANNOT_CONFIRM : await this.antigravityUnsafe(p.data.claude_pid);
+      return { result: engine.confirmCheck(key, d.session_id, d.approval_id, unsafe) };
     }
     if (method === 'register_session' || method === 'reconnect_session') {
       if (c.client !== 'plugin') return e('unauthenticated', 'only the plugin MCP server registers sessions');

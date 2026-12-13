@@ -10,6 +10,9 @@ import { join } from 'node:path';
  */
 export const isSharedAntigravity = (args: string): boolean => /(^|\s)--hub(\s|=|$)|(^|\s)--subclient_type[= ]hub(\s|$)/.test(args);
 
+/** Why an IDE or desktop-app conversation can't approve in chat (§11b): its auto-run preset (Turbo) is out of sight. */
+export const HUB_CANNOT_CONFIRM = "it runs in the Antigravity IDE or desktop app, whose auto-run settings (such as Turbo) agentbridge can't see";
+
 /** The settings file the process reads: `--app_data_dir=<name>` under ~/.gemini (the CLI's is antigravity-cli). */
 export function antigravitySettingsPath(args: string, home: string): string {
   const m = /(?:^|\s)--app_data_dir[= ]([A-Za-z0-9._-]+)/.exec(args);
