@@ -403,13 +403,53 @@ struct GraphToolbar: View {
         }
         HStack(spacing: 5) {
           Image(systemName: "magnifyingglass").font(.system(size: 10)).foregroundColor(.secondary)
-          TextField("Filter", text: $ui.query).textFieldStyle(.plain).font(.system(size: 11.5)).frame(width: 140)
+          FilterField(text: $ui.query).frame(width: 140)
         }
         .padding(.horizontal, 7).padding(.vertical, 4)
         .background(RoundedRectangle(cornerRadius: 7).fill(Color.primary.opacity(0.06)))
         AppearanceButton(mode: $appearance)
       }
       .fixedSize()
+    }
+  }
+}
+
+/// The window's Filter field: an AppKit text field whose key-view walk ends at itself. Clicking a text field makes
+/// AppKit's password-autofill check ask the field for `nextValidKeyView`; a SwiftUI `TextField` in this window (title-bar
+/// accessory hosting views next to the content's hosting view) sent that walk through SwiftUI's focus candidates
+/// forever, and the app hung at 100% CPU (2026-12-21, macOS 26). Tab out of the filter is not needed.
+final class FilterTextField: NSTextField {
+  override var nextValidKeyView: NSView? { nil }
+  override var previousValidKeyView: NSView? { nil }
+}
+
+struct FilterField: NSViewRepresentable {
+  @Binding var text: String
+
+  func makeNSView(context: Context) -> FilterTextField {
+    let f = FilterTextField()
+    f.placeholderString = "Filter"
+    f.isBordered = false; f.isBezeled = false; f.drawsBackground = false; f.focusRingType = .none
+    f.font = .systemFont(ofSize: 11.5)
+    f.usesSingleLineMode = true; f.lineBreakMode = .byTruncatingTail
+    f.cell?.isScrollable = true; f.cell?.wraps = false
+    f.stringValue = text
+    f.delegate = context.coordinator
+    return f
+  }
+
+  func updateNSView(_ f: FilterTextField, context: Context) {
+    context.coordinator.text = $text
+    if f.stringValue != text { f.stringValue = text }
+  }
+
+  func makeCoordinator() -> Coordinator { Coordinator(text: $text) }
+
+  final class Coordinator: NSObject, NSTextFieldDelegate {
+    var text: Binding<String>
+    init(text: Binding<String>) { self.text = text }
+    func controlTextDidChange(_ n: Notification) {
+      if let f = n.object as? NSTextField { text.wrappedValue = f.stringValue }
     }
   }
 }

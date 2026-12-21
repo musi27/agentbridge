@@ -208,6 +208,7 @@ test('render the window off-screen: bubbles, list and a sequence, light and dark
     ['p5.json', []],
     ['p50.json', ['--select', `edge:${NONE}|${HARBOR}`]],
     ['p50.json', ['--group-by', 'app', '--expand', 'app:claude,app:codex', '--select', 'conv:01JC6', '--dark']],
+    ['p50.json', ['--filter', 'trail']], // the AppKit filter field (FilterField) draws with a query in it
   ];
   for (const [i, [file, extra]] of cases.entries()) {
     const out = join(dir, `w${i}.png`);
@@ -269,4 +270,18 @@ test('P3: render a group room off-screen (bubbles, list, dark)', async (t) => {
     assert.equal(r.code, 0, r.stderr);
     assert.equal(readFileSync(out).subarray(1, 4).toString(), 'PNG');
   }
+});
+
+// 2026-12-21: clicking the window's Filter field hung the app at 100% CPU (macOS 26). AppKit's password-autofill check
+// asked the field for nextValidKeyView, and with a SwiftUI TextField that walk ran through SwiftUI's focus candidates
+// forever. The filters are an AppKit field whose key-view walk ends at itself. An off-screen render can't click, so
+// this guards the source: no SwiftUI TextField comes back, and the field keeps its override.
+test('filter fields: no SwiftUI TextField (a click hung the app); FilterTextField ends the key-view walk', () => {
+  const src = (f: string) => readFileSync(new URL(`../native/${f}`, import.meta.url), 'utf8');
+  for (const f of ['PanelApp.swift', 'GraphWindow.swift', 'GraphModel.swift', 'PanelModel.swift', 'main.swift']) {
+    assert.doesNotMatch(src(f).replace(/\/\/.*$/gm, ''), /\bTextField\(|SecureField\(/, `${f} uses a SwiftUI text field`);
+  }
+  assert.match(src('GraphWindow.swift'), /final class FilterTextField: NSTextField \{\s*override var nextValidKeyView: NSView\? \{ nil \}/);
+  assert.equal(src('GraphWindow.swift').match(/FilterField\(text: \$ui\.query\)/g)?.length, 1);
+  assert.equal(src('PanelApp.swift').match(/FilterField\(text: \$query\)/g)?.length, 1);
 });

@@ -590,7 +590,7 @@ struct PanelView: View {
       if m.showSearch {
         HStack(spacing: 5) {
           Image(systemName: "magnifyingglass").font(.system(size: 10)).foregroundColor(.secondary)
-          TextField("Filter", text: $query).textFieldStyle(.plain).font(.system(size: 11.5))
+          FilterField(text: $query)   // not SwiftUI TextField: see FilterTextField (a click could hang the app)
         }
         .padding(.horizontal, 7).padding(.vertical, 4)
         .background(RoundedRectangle(cornerRadius: 7).fill(Color(nsColor: .textBackgroundColor)))

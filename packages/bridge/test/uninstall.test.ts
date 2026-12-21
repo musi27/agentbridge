@@ -104,7 +104,7 @@ test('uninstall: removes plugin, marketplace, launchd agent, bridge and deny rul
   assert.match(out, new RegExp(`removed {2}${DENY_RULES.length} agentbridge deny rules`));
   assert.match(out, /left {5}saved keys in the Keychain, service "agentbridge"[\s\S]*fix: agentbridge uninstall --purge-data/);
   // Grok refuses to delete its own plugin (2026-11-24 reinstall): the user does it at grok.com/dashboard/plugins (renamed from connectors, 2026-12-11)
-  assert.match(out, /In Grok: delete the agentbridge plugin \(formerly "connector"\) at https:\/\/grok\.com\/dashboard\/plugins .*"Inbox from agentbridge" routine.*Grok will not delete them/);
+  assert.match(out, /In Grok: delete each bot's plugin \(formerly "connector"\), named "agentbridge-" plus the bot's name or just "agentbridge", at https:\/\/grok\.com\/dashboard\/plugins .*"Inbox from agentbridge…" routine.*Grok will not delete them/);
   assert.match(w.lines.at(-1)!, /npm uninstall -g @musi27\/agentbridge$/);
 });
 

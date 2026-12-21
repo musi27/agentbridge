@@ -4,11 +4,11 @@
 // the same flow carry the setup id they returned (a 256-bit secret, 30 min) instead of asking for presence again.
 import { randomBytes } from 'node:crypto';
 import {
-  GROK_ALLOW_RULE_TOOLS, GROK_PLUGINS_URL, GROK_ROUTINE_INSTRUCTION, LIMITS, SECRET_NAMES, grokMcpPath, renderBootstrap, sanitizeLabel, ulid,
+  GROK_ALLOW_RULE_TOOLS, GROK_PLUGINS_URL, LIMITS, SECRET_NAMES, grokMcpPath, grokPluginName, grokRoutineName, renderBootstrap, renderRoutineInstruction, sanitizeLabel, ulid,
   REASONS, type Adapter, type OutboundItem, type Reason, type SecretStore,
 } from '@agentbridge/protocol';
 import type { Engine } from '../core/engine.ts';
-import { Probe, type RelayLink } from '../relay/link.ts';
+import { Probe, type MisroutedCall, type RelayLink } from '../relay/link.ts';
 import { botTokenHash, mintBotId, mintBotToken, webhookUrlProblem } from '@agentbridge/adapter-grok';
 
 export const SETUP_TTL_MS = 30 * 60_000;
@@ -36,6 +36,8 @@ interface Session { kind: 'add' | 'revoke'; bot_id: string; participant_id: stri
 export interface BeginResult {
   setup_id: string; bot_id: string; address: string; token: string; relay_origin: string; user_id: string;
   bootstrap: string; instruction: string; allow_rule_tools: readonly string[];
+  /** This bot's own Grok plugin and routine names (§12.6): `agentbridge-<name>`, "Inbox from agentbridge-<name>". */
+  plugin_name: string; routine_name: string;
 }
 
 /** The MCP connector URL Grok must use for this bot: `<relay origin>/v1/u/<user id>/b/<bot id>/mcp` (§12.5 step 1). */
@@ -50,18 +52,45 @@ export function connectorUrl(relayOrigin: string, userId: string, botId: string)
  * out until your computer is back online") while this bridge sees no call at all.
  */
 export function roundTripCauses(address: string, url?: string): string[] {
+  const name = address.replace(/^grok:/, '');
+  const plugin = `"${grokPluginName(name)}" plugin (or "agentbridge" for a bot set up before per-bot plugins)`;
+  const routine = `"${grokRoutineName(name)}" (or "Inbox from agentbridge")`;
   return [
-    'The routine instruction is still the placeholder: open "Inbox from agentbridge", paste the instruction again and save. The panel must show text starting "You receive deliveries from agentbridge".',
-    `The reply is held on an Auto-review card: look in your Grok chat for an "Allow … to use agentbridge?" card, and make sure the Allow rule covers ${GROK_ALLOW_RULE_TOOLS.join(', ')} on the agentbridge plugin.`,
-    `The plugin is missing or the token is wrong: check the agentbridge plugin (URL and "Authorization: Bearer" token) in Grok. \`agentbridge revoke ${address}\` makes a new token.`
+    `The routine instruction is still the placeholder: open ${routine}, paste the instruction again and save. The panel must show text starting "You receive deliveries from agentbridge".`,
+    `The reply is held on an Auto-review card: look in your Grok chat for an "Allow … to use agentbridge?" card, and make sure the Allow rule covers ${GROK_ALLOW_RULE_TOOLS.join(', ')} on the ${plugin}.`,
+    `The plugin is missing or the token is wrong: check the ${plugin} (URL and "Authorization: Bearer" token) in Grok. \`agentbridge revoke ${address}\` makes a new token.`
       + (url ? ` Its URL must be exactly ${url}. If Grok says the reply is waiting until your computer is back online, the plugin still points at an older address (for example from before agentbridge was reinstalled): edit it to this URL, or delete it yourself at ${GROK_PLUGINS_URL} (Grok will not delete it) and run \`agentbridge add grok\` again.` : ''),
-    'The routine is paused: resume "Inbox from agentbridge" in Grok Bot.',
+    `The routine is paused: resume ${routine} in Grok Bot.`,
+  ];
+}
+
+/**
+ * The round trip's calls came through another bot's plugin (§12.6): Grok plugins are account-wide, and before per-bot
+ * names every bot's plugin was called "agentbridge". Says exactly which plugin is whose and what to rename or delete.
+ * `callerUrlEnd` is the end of the wrong plugin's URL, which tells the user which plugin it is.
+ */
+export function wrongPluginCauses(address: string, url: string | undefined, callerAddress: string, callerBotId: string): string[] {
+  const name = address.replace(/^grok:/, ''); const callerName = callerAddress.replace(/^grok:/, '');
+  const own = grokPluginName(name); const theirs = grokPluginName(callerName);
+  return [
+    `${address} replied through ${callerAddress}'s plugin, not its own: the plugin whose URL ends in /b/${callerBotId}/mcp belongs to ${callerAddress}. Grok plugins are shared by every bot on your Grok account, so each bot needs its own plugin and must use only that one.`,
+    `At ${GROK_PLUGINS_URL}, rename that plugin to "${theirs}" if it is still called "agentbridge" (or delete it and run \`agentbridge add grok\` again for ${callerAddress}).`,
+    `Give ${address} its own plugin named "${own}"${url ? ` with URL ${url}` : ''}: run \`agentbridge revoke ${address}\` for a new token and add the plugin with it, or remove ${address} and run \`agentbridge add grok\` again, which sets up the plugin, routine and Allow rule under the new names.`,
+    `Paste the routine instruction below into ${address}'s routine and save: it tells the routine to use only "${own}". Then make sure the Allow rule names "${own}" too.`,
   ];
 }
 
 export type RoundTripResult =
-  | { ok: true; address: string; run_uuid?: string; seconds: number; reply_preview: string }
-  | { ok: false; address: string; stage: 'network' | 'webhook' | 'cap' | 'busy' | 'no_reply'; detail: string; causes: string[]; calls_seen: string[]; seconds: number };
+  | { ok: true; address: string; run_uuid?: string; seconds: number; reply_preview: string; wrong_plugin?: WrongPlugin }
+  | { ok: false; address: string; stage: 'network' | 'webhook' | 'cap' | 'busy' | 'no_reply' | 'wrong_plugin'; detail: string; causes: string[]; calls_seen: string[]; seconds: number; wrong_plugin?: WrongPlugin; instruction?: string };
+
+/** Which other bot's plugin the round trip's calls came through (§12.6). */
+export interface WrongPlugin { caller_address: string; caller_bot_id: string; methods: string[] }
+
+function wrongPluginOf(m: readonly MisroutedCall[]): WrongPlugin | undefined {
+  const first = m[0];
+  return first ? { caller_address: first.caller_address, caller_bot_id: first.caller_bot_id, methods: [...new Set(m.map((x) => x.method))] } : undefined;
+}
 
 export interface GrokSetupOptions {
   engine: Engine;
@@ -168,8 +197,9 @@ export class GrokSetup {
     engine.event('info', 'grok_bot_added', { bot_id: botId, address }, p.id);
     return {
       setup_id: this.newSession({ kind: 'add', bot_id: botId, participant_id: p.id }), bot_id: botId, address, token,
-      relay_origin: ep.origin, user_id: ep.userId, bootstrap: renderBootstrap(ep.origin.replace(/\/+$/, ''), ep.userId, botId),
-      instruction: GROK_ROUTINE_INSTRUCTION, allow_rule_tools: GROK_ALLOW_RULE_TOOLS,
+      relay_origin: ep.origin, user_id: ep.userId, bootstrap: renderBootstrap(ep.origin.replace(/\/+$/, ''), ep.userId, botId, p.name),
+      instruction: renderRoutineInstruction(p.name), allow_rule_tools: GROK_ALLOW_RULE_TOOLS,
+      plugin_name: grokPluginName(p.name), routine_name: grokRoutineName(p.name),
     };
   }
 
@@ -190,7 +220,7 @@ export class GrokSetup {
   }
 
   /** `agentbridge revoke grok:<name>`: a new token replaces the old one in the keychain, the relay and the DB (§12.6). */
-  async rotate(participantId: string): Promise<{ setup_id: string; bot_id: string; address: string; token: string }> {
+  async rotate(participantId: string): Promise<{ setup_id: string; bot_id: string; address: string; token: string; plugin_name: string; connector_url?: string }> {
     const { engine, link, secrets } = this.o;
     const bot = engine.store.botByParticipant(participantId);
     if (!bot) throw new GrokSetupError('unknown_conversation', 'that address is not a Grok bot');
@@ -208,7 +238,12 @@ export class GrokSetup {
       if (old !== null) await secrets.set(SECRET_NAMES.botToken(bot.bot_id), old).catch(() => {}); else await secrets.delete(SECRET_NAMES.botToken(bot.bot_id)).catch(() => {});
       throw relayError(e, 'the relay did not accept the new token (the old one still works)');
     }
-    return { setup_id: this.newSession({ kind: 'revoke', bot_id: bot.bot_id, participant_id: participantId }), bot_id: bot.bot_id, address: this.addressOf(participantId), token };
+    const name = engine.store.participant(participantId)?.name ?? '';
+    const ep = link.endpoint;
+    return {
+      setup_id: this.newSession({ kind: 'revoke', bot_id: bot.bot_id, participant_id: participantId }), bot_id: bot.bot_id, address: this.addressOf(participantId), token,
+      plugin_name: grokPluginName(name), ...(ep ? { connector_url: connectorUrl(ep.origin, ep.userId, bot.bot_id) } : {}),
+    };
   }
 
   private addressOf(pid: string): string { const p = this.o.engine.store.participant(pid); return p ? `${p.agent}:${p.name}` : 'grok:?'; }
@@ -229,7 +264,7 @@ export class GrokSetup {
     if (!link.configured) throw new GrokSetupError('bridge_offline', 'the relay is not configured on this bridge');
     const ep = link.endpoint;
     const url = ep ? connectorUrl(ep.origin, ep.userId, bot.bot_id) : undefined;
-    const fail = (stage: Extract<RoundTripResult, { ok: false }>['stage'], detail: string, causes: string[] = [], calls: string[] = []): RoundTripResult =>
+    const fail = (stage: Extract<RoundTripResult, { ok: false }>['stage'], detail: string, causes: string[] = [], calls: string[] = []): Extract<RoundTripResult, { ok: false }> =>
       ({ ok: false, address, stage, detail, causes, calls_seen: calls, seconds: secs() });
     if (this.inFlight.has(bot.bot_id)) return fail('busy', 'a round trip for this bot is already running');
     const hour = engine.clock.now() - 3600_000;
@@ -266,11 +301,19 @@ export class GrokSetup {
       engine.store.insertDelivery({ id: ulid(), participant_id: participantId, conversation_id: null, item: JSON.stringify({ item_id: item.item_id, setup_check: true }), message_ids: '[]', state: 'handed_off', hold: null, reason: null, hint: null, attempts: 1, run_uuid: runUuid ?? null, created_at: now, updated_at: now, expires_at: now });
       const left = Math.max(0, deadline - Date.now());
       const reply = await Promise.race([probe.reply, sleep(left).then(() => null)]);
+      const wrong = wrongPluginOf(probe.misrouted);
       if (reply) {
         engine.event('info', 'grok_round_trip_ok', { bot_id: bot.bot_id, seconds: secs() }, participantId);
-        return { ok: true, address, ...(runUuid ? { run_uuid: runUuid } : {}), seconds: secs(), reply_preview: sanitizeLabel(reply.body, 200) };
+        return { ok: true, address, ...(runUuid ? { run_uuid: runUuid } : {}), seconds: secs(), reply_preview: sanitizeLabel(reply.body, 200), ...(wrong ? { wrong_plugin: wrong } : {}) };
       }
       const seen = probe.calls.map((c) => c.method);
+      if (wrong) {
+        engine.event('warning', 'grok_round_trip_failed', { bot_id: bot.bot_id, calls_seen: seen, wrong_plugin: wrong.caller_address }, participantId);
+        return {
+          ...fail('wrong_plugin', `the run called ${wrong.methods.join(', ')} through ${wrong.caller_address}'s plugin, so the bridge refused it`, wrongPluginCauses(address, url, wrong.caller_address, wrong.caller_bot_id), seen),
+          wrong_plugin: wrong, instruction: renderRoutineInstruction(engine.store.participant(participantId)?.name ?? ''),
+        };
+      }
       engine.event('warning', 'grok_round_trip_failed', { bot_id: bot.bot_id, calls_seen: seen }, participantId);
       return fail('no_reply', seen.length === 0
         ? `the run started (${runUuid ?? 'no run id'}) but no agentbridge call from it reached this bridge`

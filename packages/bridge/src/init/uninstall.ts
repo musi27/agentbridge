@@ -72,7 +72,7 @@ export async function runUninstall(deps: UninstallDeps, o: UninstallOptions = {}
     deps.print(`${LABEL[s.status]}  ${s.detail}${s.fix ? `\n         fix: ${s.fix}` : ''}`);
   };
   const manual = [
-    `In Grok: delete the agentbridge plugin (formerly "connector") at ${GROK_PLUGINS_URL} (signed in: open the plugin, then Remove) and the "Inbox from agentbridge" routine for each bot you added. Do it yourself: agentbridge cannot reach them and Grok will not delete them. If you reinstall later, a leftover plugin keeps sending Grok's replies to an address no bridge reads.`,
+    `In Grok: delete each bot's plugin (formerly "connector"), named "agentbridge-" plus the bot's name or just "agentbridge", at ${GROK_PLUGINS_URL} (signed in: open the plugin, then Remove) and its "Inbox from agentbridge…" routine, for each bot you added. Do it yourself: agentbridge cannot reach them and Grok will not delete them. If you reinstall later, a leftover plugin keeps sending Grok's replies to an address no bridge reads.`,
     `Last: npm uninstall -g ${NPM_PACKAGE}`,
   ];
 

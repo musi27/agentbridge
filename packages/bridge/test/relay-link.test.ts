@@ -4,7 +4,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { LIMITS, ulid } from '@agentbridge/protocol';
 import { harness, lastInvite, type Harness } from './helpers.ts';
-import { RelayLink } from '../src/relay/link.ts';
+import { RelayLink, wrongPluginText } from '../src/relay/link.ts';
 import { ENDPOINT, FakeTransport, addBot, errorOf, relayCall, result } from './grok-helpers.ts';
 
 async function setup(o: { resultBytes?: number } = {}) {
@@ -171,6 +171,28 @@ test('§12.3 not_participant: a bot cannot read, reply to or end another bot\'s 
   assert.deepEqual(result<{ data: unknown[] }>(await relayCall(link, bot, 'bridge_list_conversations', {})).data, []);
   assert.equal(result<{ data: unknown[] }>(await relayCall(link, other, 'bridge_list_conversations', {})).data.length, 1);
   assert.equal(errorOf(await relayCall(link, bot, 'bridge_get_messages', { conversation_id: ulid() })).code, 'unknown_conversation');
+  h.engine.stop();
+});
+
+test('§12.6 wrong plugin: a call for another bot\'s conversation names both bots and the plugin to use; no engine call', async () => {
+  const { h, link, c, bot } = await setup();
+  const other = addBot(h.engine, 'knee-examiner', 'bot00000000000d4');
+  const cid = await localToGrok(h, c, other.address);
+  const before = h.store.messages(cid).length;
+  const e = errorOf(await relayCall(link, bot, 'bridge_send', { conversation_id: cid, body: 'reply via the wrong plugin' }));
+  assert.equal(e.code, 'not_participant');
+  assert.equal(e.message, wrongPluginText('grok:researcher', 'grok:knee-examiner', 'agentbridge-knee-examiner'));
+  assert.match(e.message, /came through the agentbridge plugin of grok:researcher, but this conversation belongs to grok:knee-examiner/);
+  assert.match(e.message, /use only the plugin named "agentbridge-knee-examiner"/);
+  assert.ok(e.message.length <= 400);
+  assert.equal(h.store.messages(cid).length, before); // nothing stored
+  const ev = h.store.events({ type: 'grok_wrong_plugin' });
+  assert.equal(ev.length, 1);
+  // an unknown id: the plain error, no bot named
+  assert.equal(errorOf(await relayCall(link, bot, 'bridge_get_messages', { conversation_id: ulid() })).message, 'No such conversation.');
+  // a revoked owner bot is not named
+  h.store.updateBot(other.botId, { revoked_at: 1 });
+  assert.doesNotMatch(errorOf(await relayCall(link, bot, 'bridge_get_messages', { conversation_id: cid })).message, /knee-examiner/);
   h.engine.stop();
 });
 

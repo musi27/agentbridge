@@ -2,7 +2,7 @@
 // handleCli (presence for the first step only), and the interactive flow with a scripted terminal.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { GROK_ROUTINE_INSTRUCTION, fillBootstrapToken, renderBootstrap, SECRET_NAMES, zBotId, type CliMethod, type DeliveryPayload } from '@agentbridge/protocol';
+import { GROK_ROUTINE_INSTRUCTION, fillBootstrapToken, renderBootstrap, renderRoutineInstruction, SECRET_NAMES, zBotId, type CliMethod, type DeliveryPayload } from '@agentbridge/protocol';
 import { GrokAdapter, botTokenHash } from '@agentbridge/adapter-grok';
 import { FakeAdapter } from '@agentbridge/adapter-fake';
 import { harness } from './helpers.ts';
@@ -11,9 +11,9 @@ import { openDatabase } from '../src/db/db.ts';
 import { Store } from '../src/db/store.ts';
 import { MemorySecretStore } from '../src/policy/integrity.ts';
 import { RelayLink } from '../src/relay/link.ts';
-import { GrokSetup, GrokSetupError, connectorUrl, roundTripCauses } from '../src/grok/setup.ts';
+import { GrokSetup, GrokSetupError, connectorUrl, roundTripCauses, wrongPluginCauses } from '../src/grok/setup.ts';
 import { handleCli } from '../src/ipc/cli-methods.ts';
-import { LineSplitter, addGrokFlow, revokeGrokFlow, type Io } from '../src/cli/grok.ts';
+import { LineSplitter, addGrokFlow, printRoundTrip, revokeGrokFlow, type Io } from '../src/cli/grok.ts';
 import { ENDPOINT, FakeTransport, errorOf, relayCall, result, simulateRun } from './grok-helpers.ts';
 
 type RunMode = 'reply' | 'read_only' | 'silent';
@@ -23,19 +23,21 @@ async function setup(o: { webhook?: (n: number) => Response | Error; roundTripMs
   const clock = new FakeClock(); const store = new Store(openDatabase(':memory:')); const secrets = new MemorySecretStore();
   const transport = new FakeTransport();
   let link!: RelayLink;
-  const state = { mode: 'reply' as RunMode, posts: 0, runs: [] as Promise<unknown>[] };
+  const state = { mode: 'reply' as RunMode, posts: 0, runs: [] as Promise<unknown>[], via: null as string | null };
   const fetchImpl = (async (_u: string | URL | Request, init?: RequestInit) => {
     state.posts++;
     if (o.webhook) { const r = o.webhook(state.posts); if (r instanceof Error) throw r; if (r.status !== 200) return r; }
     const payload = JSON.parse(String(init?.body)) as DeliveryPayload;
     const key = (init?.headers as Record<string, string>)['authorization']!.replace('Bearer ', '');
     // the routine run: find the bot whose webhook key was used, then act like Appendix B
-    const bot = await (async () => { for (const b of store.bots()) if (await secrets.get(SECRET_NAMES.webhookKey(b.bot_id)) === key) return b; return null; })();
+    const own = await (async () => { for (const b of store.bots()) if (await secrets.get(SECRET_NAMES.webhookKey(b.bot_id)) === key) return b; return null; })();
+    // state.via: the run calls through another bot's plugin (Grok plugins are account-wide, §12.6)
+    const bot = own && state.via ? store.bot(state.via)! : own;
     if (bot && state.mode !== 'silent') {
       const token = (await secrets.get(SECRET_NAMES.botToken(bot.bot_id)))!;
       state.runs.push(new Promise((r) => setTimeout(r, 5)).then((): Promise<unknown> => state.mode === 'read_only'
         ? relayCall(link, { botId: bot.bot_id, token }, 'bridge_get_messages', { conversation_id: payload.conversation.id })
-        : simulateRun(link, { botId: bot.bot_id, token }, payload, { alwaysRead: true, reply: () => 'pong from grok' })));
+        : simulateRun(link, { botId: bot.bot_id, token }, payload, { alwaysRead: true, reply: () => 'pong from grok' })).catch((e: unknown) => { if (!state.via) throw e; }));
     }
     return new Response('{"success":true,"runUuid":"run-setup"}', { status: 200 });
   }) as typeof fetch;
@@ -70,11 +72,18 @@ test('§12.5 begin: mints bot_id and a 256-bit token, stores it, registers token
   assert.ok(b.bootstrap.includes('Authorization: Bearer TOKEN')); // the CLI fills in the token before copying it
   // Grok refuses to delete an old connector and offers a second one under another name (2026-11-24 reinstall):
   // the prompt asks it to stop and tell the user instead, and never to add a duplicate
-  assert.ok(b.bootstrap.includes('If a connector named "agentbridge" already exists, stop and tell me: I will delete it myself at grok.com/dashboard/plugins. Never add a second connector under another name.'));
-  assert.ok(b.bootstrap.includes('If a routine named "Inbox from agentbridge" already exists, stop and tell me'));
+  // Grok plugins are account-wide (2026-12-20, grok:knee-examiner): each bot gets its own plugin and routine name
+  assert.ok(b.bootstrap.includes('If a connector named "agentbridge-researcher" already exists, stop and tell me: I will delete it myself at grok.com/dashboard/plugins. Never add a second connector for this bot under another name.'));
+  assert.ok(b.bootstrap.includes('Other connectors whose names start with agentbridge belong to my other bots: leave them alone and never use them for this bot.'));
+  assert.ok(b.bootstrap.includes('If a routine named "Inbox from agentbridge-researcher" already exists, stop and tell me'));
+  assert.ok(b.bootstrap.includes('bridge_get_transcript on the agentbridge-researcher connector.'));
+  assert.ok(!b.bootstrap.includes('PLUGINNAME') && !b.bootstrap.includes('named "agentbridge"'));
+  assert.equal(b.plugin_name, 'agentbridge-researcher'); assert.equal(b.routine_name, 'Inbox from agentbridge-researcher');
   assert.ok(!/delete it first/.test(b.bootstrap));
   assert.ok(!b.bootstrap.includes(b.token) && !/[<>]/.test(b.bootstrap));
-  assert.equal(b.instruction, GROK_ROUTINE_INSTRUCTION);
+  assert.equal(b.instruction, renderRoutineInstruction('Researcher'));
+  assert.ok(b.instruction.includes('Call the agentbridge tools only through the connector named "agentbridge-researcher".'));
+  assert.ok(GROK_ROUTINE_INSTRUCTION.includes('PLUGINNAME') && !b.instruction.includes('PLUGINNAME'));
   assert.deepEqual([...b.allow_rule_tools], ['bridge_send', 'bridge_get_messages', 'bridge_end_conversation', 'bridge_get_transcript']);
   // discovery none is passed to the relay
   await x.h.setPolicy('discovery.relay', 'none');
@@ -257,9 +266,10 @@ test('agentbridge add grok (interactive): prompt with the token in it, instructi
   const warn = io.out.findIndex((l) => l.includes('Grok will not delete them'));
   const copied = io.out.findIndex((l) => /Setup prompt copied/.test(l));
   assert.ok(warn >= 0 && warn < copied, 'old-connector warning comes before the setup prompt');
-  assert.match(io.out[warn]!, /plugin \(connector\)[\s\S]*https:\/\/grok\.com\/dashboard\/plugins[\s\S]*Inbox from agentbridge[\s\S]*second plugin/);
+  assert.match(io.out[warn]!, /plugin \(connector\) named "agentbridge-researcher"[\s\S]*https:\/\/grok\.com\/dashboard\/plugins[\s\S]*Inbox from agentbridge-researcher[\s\S]*second plugin[\s\S]*named just "agentbridge"/);
+  assert.ok(io.out.some((l) => /Open the routine "Inbox from agentbridge-researcher"/.test(l)));
   assert.equal(io.copies[1], ''); // 2. clipboard cleared after Enter (it still held the prompt with the token)
-  assert.equal(io.copies[2], GROK_ROUTINE_INSTRUCTION); // 3. Appendix B, its own exact paste
+  assert.equal(io.copies[2], renderRoutineInstruction('researcher')); // 3. Appendix B, its own exact paste
   assert.ok(!io.out.some((l) => l.includes(token))); // never printed
   assert.ok(io.out.some((l) => /Clipboard cleared/.test(l)));
   assert.deepEqual(io.hidden, ['Webhook URL: ', 'Webhook key: ', 'Webhook URL: ', 'Webhook key: ']);
@@ -277,7 +287,7 @@ test('agentbridge add grok: clipboard unavailable → texts are printed; giving 
   x.state.mode = 'silent';
   const io = new ScriptIo(['researcher', '', '', 'y', 'n'], [WEBHOOK, 'whk_1'], false);
   assert.equal(await addGrokFlow(callVia(x), io), 1);
-  assert.ok(io.out.some((l) => l.includes(GROK_ROUTINE_INSTRUCTION)));
+  assert.ok(io.out.some((l) => l.includes(renderRoutineInstruction('researcher'))));
   const token = (await x.secrets.get(SECRET_NAMES.botToken(x.h.store.bots()[0]!.bot_id)))!;
   assert.equal(io.out.filter((l) => l.includes(token)).length, 1); // clipboard failed → the filled prompt is printed once
   assert.ok(io.out.some((l) => l.includes(`Authorization: Bearer ${token}`)));
@@ -438,7 +448,7 @@ test('finding 7: step 1 copies the setup prompt with the token filled in; "p" co
   const boot = io.copies[0]!;
   assert.ok(boot.includes(`Authorization: Bearer ${token}`));
   assert.ok(!/\bTOKEN\b/.test(boot), 'nothing left to replace by hand');
-  assert.deepEqual(io.copies.slice(0, 4), [boot, boot, '', GROK_ROUTINE_INSTRUCTION]); // prompt, re-copy, cleared, then the instruction on its own
+  assert.deepEqual(io.copies.slice(0, 4), [boot, boot, '', renderRoutineInstruction('researcher')]); // prompt, re-copy, cleared, then the instruction on its own
   assert.ok(prompts.some((q) => /send it\. Press Enter once it is sent/.test(q)));
   assert.ok(!prompts.some((q) => /Replace the word TOKEN/.test(q)));
   assert.ok(!io.out.some((l) => l.includes(token))); // never printed
@@ -446,9 +456,56 @@ test('finding 7: step 1 copies the setup prompt with the token filled in; "p" co
 });
 
 test('fillBootstrapToken: replaces exactly the TOKEN placeholder, refuses a prompt without one', () => {
-  const b = renderBootstrap('https://relay.example', 'u'.repeat(26), 'bot12345');
+  const b = renderBootstrap('https://relay.example', 'u'.repeat(26), 'bot12345', 'researcher');
   const f = fillBootstrapToken(b, 'abc$&def');
   assert.ok(f.includes('Authorization: Bearer abc$&def'));
   assert.equal(f.replace('abc$&def', 'TOKEN'), b);
   assert.throws(() => fillBootstrapToken(f, 'x'), /no TOKEN placeholder/);
+});
+
+test('§12.6 wrong plugin: the setup check reply comes through another bot\'s plugin → wrong_plugin naming both bots and what to rename', async () => {
+  const x = await setup({ roundTripMs: 1_500 });
+  const first = await fullAdd(x, 'arena-moderator');
+  const second = await x.g.begin('knee-examiner');
+  await x.g.saveWebhook(second.setup_id, WEBHOOK, 'whk_2');
+  x.state.via = first.bot_id; // knee-examiner's routine finds arena-moderator's plugin "agentbridge"
+  const pid = x.h.store.bot(second.bot_id)!.participant_id;
+  const r = await x.g.roundTrip(pid);
+  await Promise.all(x.state.runs);
+  assert.equal(r.ok, false);
+  if (r.ok) return;
+  assert.equal(r.stage, 'wrong_plugin');
+  assert.deepEqual(r.wrong_plugin, { caller_address: 'grok:arena-moderator', caller_bot_id: first.bot_id, methods: ['bridge_get_messages'] }); // the run stops at the first refused call
+  assert.match(r.detail, /through grok:arena-moderator's plugin/);
+  const url = connectorUrl(ENDPOINT.origin, ENDPOINT.userId, second.bot_id);
+  assert.deepEqual(r.causes, wrongPluginCauses('grok:knee-examiner', url, 'grok:arena-moderator', first.bot_id));
+  assert.ok(r.causes[0]!.includes(`grok:knee-examiner replied through grok:arena-moderator's plugin, not its own: the plugin whose URL ends in /b/${first.bot_id}/mcp belongs to grok:arena-moderator.`));
+  assert.ok(r.causes[1]!.includes('rename that plugin to "agentbridge-arena-moderator" if it is still called "agentbridge"'));
+  assert.ok(r.causes[2]!.includes(`its own plugin named "agentbridge-knee-examiner" with URL ${url}`));
+  assert.equal(r.instruction, renderRoutineInstruction('knee-examiner'));
+  assert.equal(x.h.store.events({ type: 'grok_wrong_plugin' }).length, 1);
+  // doctor / add grok print it: which plugin to rename, then the instruction that pins the right one
+  const out: string[] = [];
+  printRoundTrip({ print: (l: string) => out.push(l) } as unknown as Io, r);
+  const text = out.join('\n');
+  assert.match(text, /The reply came through the wrong plugin\. To fix it:/);
+  assert.match(text, /1\. grok:knee-examiner replied through grok:arena-moderator's plugin/);
+  assert.match(text, /2\. At https:\/\/grok\.com\/dashboard\/plugins, rename that plugin to "agentbridge-arena-moderator"/);
+  assert.ok(text.includes('only through the connector named "agentbridge-knee-examiner"'));
+  assert.ok(!/Likely causes/.test(text));
+  // the bot's own plugin works again → ok
+  x.state.via = null;
+  x.advance(1000);
+  const ok = await x.g.roundTrip(pid);
+  assert.equal(ok.ok, true);
+  x.h.engine.stop();
+});
+
+test('§12.6 an existing single bot with a plugin named "agentbridge" keeps working (the bridge never sees plugin names)', async () => {
+  const x = await setup();
+  const b = await fullAdd(x, 'solo');
+  const r = await x.g.roundTrip(x.h.store.bot(b.bot_id)!.participant_id);
+  assert.equal(r.ok, true);
+  if (r.ok) assert.equal(r.wrong_plugin, undefined);
+  x.h.engine.stop();
 });

@@ -7,7 +7,7 @@
 //   const client = new RelayClient({ url, userId, signer, x25519, onCall: (c) => link.handleCall(c), ... });
 //   link.attach(client, { origin: url, userId });
 import { timingSafeEqual } from 'node:crypto';
-import { botTokenHash, GROK_TOOLS, LIMITS, type Reason, type RelayCall, type ToolResult } from '@agentbridge/protocol';
+import { botTokenHash, grokPluginName, GROK_TOOLS, LIMITS, type Reason, type RelayCall, type ToolResult } from '@agentbridge/protocol';
 import type { Engine } from '../core/engine.ts';
 import type { TimerHandle } from '../clock.ts';
 
@@ -69,8 +69,12 @@ const GROK_PARAMS: ReadonlyMap<string, ReadonlySet<string>> = new Map(
 /** A pending setup round-trip check (§12.5): calls for its conversation id are answered here, not by the engine. */
 export interface ProbeMessage { message_id: string; seq: number; from: string; body: string; created_at: string }
 export interface ProbeCall { method: string; at: number; params: Record<string, unknown> }
+/** A call for a probe's conversation that came through another bot's plugin (wrong-plugin clash, §12.6). */
+export interface MisroutedCall { method: string; at: number; caller_bot_id: string; caller_address: string }
 export class Probe {
   readonly calls: ProbeCall[] = [];
+  /** Calls for this probe that arrived as another Grok bot of this bridge (its plugin and token). */
+  readonly misrouted: MisroutedCall[] = [];
   readonly reply: Promise<{ body: string; in_reply_to?: string }>;
   private resolveReply!: (r: { body: string; in_reply_to?: string }) => void;
   readonly botId: string;
@@ -190,12 +194,42 @@ export class RelayLink {
 
     const probe = convId ? this.probes.get(convId) : undefined;
     if (probe && probe.botId === call.caller) return { result: probe.handle(call.method, params, this.engine.clock.now()) };
+    // Wrong plugin (§12.6): Grok plugins are account-wide, so a bot can call through another bot's plugin and token.
+    // Both bots belong to this bridge's user (the relay routes only this user's bots here), so naming them leaks nothing.
+    const owner = probe ? this.grokAddress(probe.botId) : convId && call.method !== 'bridge_start_conversation' ? this.otherGrokMember(convId, participant.id) : null;
+    if (owner) {
+      const caller = `grok:${participant.name}`;
+      if (probe) probe.misrouted.push({ method: call.method, at: this.engine.clock.now(), caller_bot_id: call.caller, caller_address: caller });
+      this.engine.event('warning', 'grok_wrong_plugin', { caller_bot_id: call.caller, owner: owner.address, method: call.method }, participant.id);
+      return { error: { code: 'not_participant', message: wrongPluginText(caller, owner.address, owner.plugin) } };
+    }
 
     const opts = { resultBytes: this.resultBytes, ...(call.method === 'bridge_start_conversation' && convId ? { conversation_id: convId } : {}) };
     const r = await this.engine.callTool({ participant_id: participant.id, epoch: 0 }, `tool.${call.method}`, params, opts);
     // a held write rejected later → notice-only delivery (§13.3); not for duplicate_reply (the run already replied)
     if (r.status === 'failed' && c.held && r.reason !== 'duplicate_reply') this.engine.heldRejected(participant.id, call.method, r.conversation_id ?? convId ?? null, r.reason ?? 'invalid_message', r.hint);
     return this.toRelay(r);
+  }
+
+  /** Address and plugin name of a live Grok bot of this bridge, by bot id. */
+  private grokAddress(botId: string): { address: string; plugin: string } | null {
+    const b = this.engine.store.bot(botId);
+    const p = b && b.revoked_at === null ? this.engine.store.participant(b.participant_id) : undefined;
+    return p && p.agent === 'grok' && p.state !== 'gone' ? { address: `grok:${p.name}`, plugin: grokPluginName(p.name) } : null;
+  }
+
+  /** If the caller is not in this conversation but another Grok bot of this bridge is, that bot. */
+  private otherGrokMember(conversationId: string, callerPid: string): { address: string; plugin: string } | null {
+    const c = this.engine.store.conversation(conversationId);
+    if (!c) return null;
+    const ids = new Set<string>([c.initiator_id, c.invitee_id, ...this.engine.store.members(c.id).map((m) => m.participant_id)].filter((x): x is string => typeof x === 'string'));
+    if (ids.has(callerPid)) return null;
+    for (const id of ids) {
+      const b = this.engine.store.botByParticipant(id);
+      const g = b ? this.grokAddress(b.bot_id) : null;
+      if (g) return g;
+    }
+    return null;
   }
 
   private toRelay(r: ToolResult): RelayCallOut {
@@ -211,6 +245,11 @@ export class RelayLink {
     }
     return { result: r };
   }
+}
+
+/** Reaches the Grok model verbatim: says which plugin the call came through and which one to use. */
+export function wrongPluginText(caller: string, owner: string, ownerPlugin: string): string {
+  return `This call came through the agentbridge plugin of ${caller}, but this conversation belongs to ${owner}. Do not retry through this plugin: use only the plugin named "${ownerPlugin}" (or "agentbridge" if ${owner} was set up with that name). Tell the user that ${owner} is replying through the wrong plugin.`.slice(0, 400);
 }
 
 function sameHash(token: string, hashHex: string): boolean {

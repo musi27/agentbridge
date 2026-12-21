@@ -17,13 +17,19 @@ export interface Io {
 }
 export type Call = (method: string, params: unknown, timeoutMs?: number) => Promise<unknown>;
 
-/** Shown before the setup prompt: Grok refuses to delete these itself, and a second plugin loses replies. */
-export const OLD_GROK_SETUP_WARNING = [
-  'Before you paste the prompt: if you set up a Grok bot before (or reinstalled agentbridge), delete the old pieces yourself first. Grok will not delete them:',
-  `  - any plugin (connector) named "agentbridge": open ${GROK_PLUGINS_URL} (signed in), open the plugin and remove it`,
-  '  - any routine named "Inbox from agentbridge" in the Grok Bot app',
-  'Do not let the bot add a second plugin under another name: the old one has a revoked token, so replies get lost.',
-].join('\n');
+/**
+ * Shown before the setup prompt: Grok refuses to delete these itself, and a second plugin loses replies. Plugins are
+ * account-wide (§12.6): a plugin named plain "agentbridge" belongs to one bot set up before per-bot names.
+ */
+export function oldGrokSetupWarning(pluginName: string, routineName: string): string {
+  return [
+    `Before you paste the prompt: if you set up this bot before (or reinstalled agentbridge), delete its old pieces yourself first. Grok will not delete them:`,
+    `  - a plugin (connector) named "${pluginName}": open ${GROK_PLUGINS_URL} (signed in), open the plugin and remove it`,
+    `  - a routine named "${routineName}" in the Grok Bot app`,
+    'Do not let the bot add a second plugin for itself under another name: the old one has a revoked token, so replies get lost.',
+    `A plugin named just "agentbridge" belongs to a bot set up before each bot got its own plugin. If you keep that bot, rename its plugin to "agentbridge-" plus its name at ${GROK_PLUGINS_URL}; if not, delete the plugin and its "Inbox from agentbridge" routine.`,
+  ].join('\n');
+}
 
 const yes = (s: string, dflt = false): boolean => { const t = s.trim().toLowerCase(); return t === '' ? dflt : t === 'y' || t === 'yes'; };
 /** Round trip takes up to 90 s on the bridge (including the POST); leave room for IPC. */
@@ -73,11 +79,18 @@ export function printRoundTrip(io: Io, r: RoundTripResult): void {
   if (r.ok) {
     io.print(`✓ Round trip works: ${r.address} replied in ${r.seconds} s${r.run_uuid ? ` (run ${r.run_uuid})` : ''}.`);
     io.print(`  Reply (untrusted): "${r.reply_preview}"`);
+    if (r.wrong_plugin) io.print(`  ! It first called through ${r.wrong_plugin.caller_address}'s plugin (URL ending in /b/${r.wrong_plugin.caller_bot_id}/mcp). Rename or delete the plugins so each bot has its own: see docs/setup-grok.md, "Several bots on one Grok account".`);
     return;
   }
   io.print(`✗ Round trip failed after ${r.seconds} s: ${r.detail}`);
   if (r.stage === 'network') { for (const c of r.causes) io.print(`  ${c}`); return; } // not a Grok-side problem
   if (r.stage === 'no_reply' && r.calls_seen.length > 0) io.print('  The plugin works (the run called agentbridge), so the token and plugin are fine.');
+  if (r.stage === 'wrong_plugin') {
+    io.print('  The reply came through the wrong plugin. To fix it:');
+    r.causes.forEach((c, i) => io.print(`  ${i + 1}. ${c}`));
+    if (r.instruction) io.print(`\n${r.instruction}\n`);
+    return;
+  }
   if (r.causes.length) {
     io.print('  Likely causes, most likely first:');
     r.causes.forEach((c, i) => io.print(`  ${i + 1}. ${c}`));
@@ -107,15 +120,15 @@ export async function addGrokFlow(call: Call, io: Io): Promise<number> {
   let webhookSaved = false;
   try {
     io.print('\nStep 1 of 4: plugin, routine and Allow rule');
-    io.print(OLD_GROK_SETUP_WARNING);
+    io.print(oldGrokSetupWarning(b.plugin_name, b.routine_name));
     await handOverSetupPrompt(io, fillBootstrapToken(b.bootstrap, b.token));
-    io.print(`Approve each step the bot confirms, including the Allow rule card for ${b.allow_rule_tools.join(', ')}.`);
+    io.print(`The bot adds the plugin "${b.plugin_name}" and the routine "${b.routine_name}". Approve each step it confirms, including the Allow rule card for ${b.allow_rule_tools.join(', ')} on "${b.plugin_name}".`);
     io.print('Do not add an "Ask first" rule: it can hold the replies.');
     await io.prompt('Press Enter when the bot has added the plugin, created the routine and you approved the Allow rule… ');
 
     io.print('\nStep 2 of 4: routine instruction');
     await copyOrShow(io, b.instruction, 'routine instruction');
-    io.print('Open the routine "Inbox from agentbridge", replace its whole instruction with the copied text, and save.');
+    io.print(`Open the routine "${b.routine_name}", replace its whole instruction with the copied text, and save.`);
     while (!yes(await io.prompt('Does the routine panel now show text starting "You receive deliveries from agentbridge"? [y/N] '))) {
       io.print('Paste it again and press Save (in testing, the first paste did not always save).');
       if (yes(await io.prompt('Copy the instruction again? [y/N] '))) await copyOrShow(io, b.instruction, 'routine instruction');
@@ -143,9 +156,11 @@ export async function addGrokFlow(call: Call, io: Io): Promise<number> {
 
 /** `agentbridge revoke grok:<name>` (§12.6): new token, old one stops working at once; then the round trip (§12.5). */
 export async function revokeGrokFlow(call: Call, io: Io, address: string): Promise<number> {
-  const r = await call('cli.revoke', { step: 'begin', address }) as { setup_id: string; address: string; token: string };
+  const r = await call('cli.revoke', { step: 'begin', address }) as { setup_id: string; address: string; token: string; plugin_name?: string; connector_url?: string };
+  const plugin = r.plugin_name ?? 'agentbridge';
   io.print(`The old token for ${r.address} no longer works.`);
-  io.print(`In Grok, edit the agentbridge plugin (connector) at ${GROK_PLUGINS_URL} and set the header to "Authorization: Bearer <new token>" (or ask the bot to update the plugin header with the token you paste).`);
+  io.print(`In Grok, edit this bot's plugin (connector) "${plugin}" (or "agentbridge" if it was set up before per-bot plugins) at ${GROK_PLUGINS_URL} and set the header to "Authorization: Bearer <new token>" (or ask the bot to update the plugin header with the token you paste).`);
+  if (r.connector_url) io.print(`If the bot has no plugin of its own yet, add one named "${plugin}" with URL ${r.connector_url} and that header.`);
   await handOverToken(io, r.token, 'Press Enter once the plugin uses the new token (or type "show"): ');
   if ((await io.prompt('Press Enter to run the round-trip check (type "skip" to skip): ')).trim().toLowerCase() === 'skip') {
     io.print(`Skipped. Run \`agentbridge doctor ${r.address}\` soon: replies fail until the plugin has the new token.`);

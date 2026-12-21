@@ -199,6 +199,8 @@ The relay (public at `relay.musi.live`, or your own) sits between Grok and your 
   conversations.
 - The bridge signs in with its Ed25519 key. Grok's connector uses a per-bot bearer token, checked by the relay and
   the bridge.
+- Grok plugins are shared by every bot on your Grok account, so each bot has its own plugin, `agentbridge-<name>`. A
+  call that comes through another of your bots' plugins is refused, with an error naming both bots.
 - The relay does not log content. Vercel keeps its own request logs.
 
 ## Third parties on the Grok path

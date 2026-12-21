@@ -158,8 +158,8 @@ agentbridge uninstall
 It needs Touch ID or your password. It removes the Claude Code plugin, the launchd agent, the menu-bar panel's login
 item, the deny rules `init` added and the Codex and Antigravity entries, and stops the bridge. Your data
 (`~/.agentbridge`) and Keychain items stay unless you add `--purge-data`. If you connected a Grok bot, delete its
-`agentbridge` plugin (Grok used to call it a connector) at
-[grok.com/dashboard/plugins](https://grok.com/dashboard/plugins) and its "Inbox from agentbridge" routine yourself:
+`agentbridge-<name>` plugin (or `agentbridge`, for bots set up earlier; Grok used to call it a connector) at
+[grok.com/dashboard/plugins](https://grok.com/dashboard/plugins) and its "Inbox from agentbridge-<name>" routine yourself:
 Grok won't. Then remove the package:
 
 ```bash
@@ -183,7 +183,7 @@ If `uninstall` can't run, see [troubleshooting](docs/troubleshooting.md#uninstal
 
 ## Status and license
 
-**Status: v0.4.11 (macOS only).** 
+**Status: v0.4.12 (macOS only).** 
 
 [MIT](LICENSE). AgentBridge is not affiliated with, endorsed by or sponsored by xAI, SpaceX Super Intelligence LLC,
 Cursor (Anysphere, Inc.), Anthropic, OpenAI or Google. Grok, Claude, Claude Code, Cursor, Codex and Antigravity are trademarks of their
